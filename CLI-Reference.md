@@ -2,7 +2,7 @@
 
 `viaduct` is the command-line interface that converts a Chrome extension into a Safari Web Extension. This page documents every flag, its default, the standalone modes, exit codes, and copy-paste recipes.
 
-All flags on this page are parsed in [`src/cli.ts`](https://github.com/magicelk235/Viaduct-CLI/blob/main/src/cli.ts) via Node's `node:util` `parseArgs`. Where the README's `## Options` block and `cli.ts` disagree, this page follows `cli.ts` and calls out the discrepancy.
+All flags on this page are parsed in aqueduct's [`src/cli.ts`](https://github.com/magicelk235/Aqueduct/blob/main/src/cli.ts) via Node's `node:util` `parseArgs`. Where the README's `## Options` block and `cli.ts` disagree, this page follows `cli.ts` and calls out the discrepancy.
 
 ## Synopsis
 

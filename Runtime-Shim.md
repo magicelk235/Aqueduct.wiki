@@ -1,6 +1,6 @@
 # Runtime Shim
 
-The runtime shim is the single largest and most load-bearing subsystem in `viaduct-cli`. It is a ~5,900-line JavaScript file (`src/runtime/safari-compat-shim.js`) that is prepended to every content script and injected into every extension HTML page of a converted extension. Its job is to make an **unmodified Chrome extension bundle** run on Safari's Web Extension runtime, where dozens of `chrome.*` APIs are missing, partial, frozen, or behave subtly differently, **without ever throwing at the top level**.
+The runtime shim is the single largest and most load-bearing subsystem in aqueduct. It is a ~5,900-line JavaScript file (`src/runtime/safari-compat-shim.js`) that is prepended to every content script and injected into every extension HTML page of a converted extension. Its job is to make an **unmodified Chrome extension bundle** run on Safari's Web Extension runtime, where dozens of `chrome.*` APIs are missing, partial, frozen, or behave subtly differently, **without ever throwing at the top level**.
 
 Everything else in the shim is downstream of one rule.
 

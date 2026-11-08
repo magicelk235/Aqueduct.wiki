@@ -1,6 +1,6 @@
 # OAuth Bridge
 
-Some Chrome extensions sign in with `chrome.identity.launchWebAuthFlow` or a hardcoded `chrome-extension://<id>/…` OAuth redirect, and some talk to their service worker from a web page via `externally_connectable` messaging. Neither survives a naive port to Safari. The **OAuth bridge** is the part of `viaduct-cli` that rewires an extension so the page↔service-worker handshake *works again* in Safari, while being honest that it cannot, by itself, make a real third-party OAuth **login** complete.
+Some Chrome extensions sign in with `chrome.identity.launchWebAuthFlow` or a hardcoded `chrome-extension://<id>/…` OAuth redirect, and some talk to their service worker from a web page via `externally_connectable` messaging. Neither survives a naive port to Safari. The **OAuth bridge** is the part of aqueduct that rewires an extension so the page↔service-worker handshake *works again* in Safari, while being honest that it cannot, by itself, make a real third-party OAuth **login** complete.
 
 It lives in one module, `src/runtime/oauth-bridge.ts` (`deriveChromeId`, `applyOAuthBridge`), plus three verbatim-copied template scripts under `src/templates/`. See also [[Runtime Shim]], [[Manifest Transform]], and [[Conversion Pipeline]] for where it sits in the flow.
 

@@ -9,7 +9,7 @@ viaduct <input> [options]
 
 - **Package:** [`@magicelk235/viaduct`](https://www.npmjs.com/package/@magicelk235/viaduct) · **Version:** 1.7.0 · **License:** PolyForm Shield 1.0.0
 - **Platform:** macOS only (needs a full Xcode install) · **Runtime:** Node.js 18+
-- **Repo:** [magicelk235/Viaduct-CLI](https://github.com/magicelk235/Viaduct-CLI)
+- **Repo:** [magicelk235/Aqueduct](https://github.com/magicelk235/Aqueduct), the Safari engine this wiki documents. The `viaduct` command comes from [magicelk235/Viaduct-CLI](https://github.com/magicelk235/Viaduct-CLI), which pins an exact aqueduct version and is where bugs get filed.
 
 > This wiki is contributor-grade documentation, verified against the source under `src/` and grounded in the git history. Every non-obvious behavior cites the commit that introduced it; the [[Release History]] maps each version tag to what shipped.
 

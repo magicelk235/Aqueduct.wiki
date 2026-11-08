@@ -1,6 +1,6 @@
 # Analyzer
 
-The **analyzer** is `viaduct-cli`'s compatibility engine. Before (or instead of) converting a Chrome extension, it scans the manifest and every JS/CSS/HTML file for things Safari does differently, and produces a list of typed **issues**: an error/warning/info verdict, a human report (`CONVERSION_REPORT.md`), and a machine-readable JSON payload. It runs automatically inside every conversion and standalone via `--analyze`.
+The **analyzer** is aqueduct's compatibility engine. Before (or instead of) converting a Chrome extension, it scans the manifest and every JS/CSS/HTML file for things Safari does differently, and produces a list of typed **issues**: an error/warning/info verdict, a human report (`CONVERSION_REPORT.md`), and a machine-readable JSON payload. It runs automatically inside every conversion and standalone via `--analyze`.
 
 It lives in two functions:
 
