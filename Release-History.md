@@ -13,6 +13,7 @@ Cross-references: [[Runtime Shim]] · [[Manifest Transform]] · [[Analyzer]] · 
 **Theme: Return YouTube Dislike and MetaMask convert again.**
 
 - Read a content script's leading comments one way only when looking for its `"use strict"` prologue (`0d6967d`). The comment pattern was lazy, so it could end at any later `*/`; on a file that opens with a comment, has many more comments between whitespace, and no prologue at the top, the regex tried every grouping and never finished. Return YouTube Dislike's webpack runtime and MetaMask's LavaMoat `contentscript.js` sat at "Preparing assets" from v1.17.0 on, holding up every install queued behind them. The old pattern could also match a `"use strict"` after real code. E20.
+- The same fix shipped to Viaduct.app as `@magicelk235/viaduct` 1.18.1, cut from viaduct 1.18.0 (`f02204e`), because the app downloads that package and 2.0 isn't released yet.
 
 ## v1.18.0, 2026-10-31
 
