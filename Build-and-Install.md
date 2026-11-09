@@ -6,20 +6,43 @@ The build-and-install subsystem is the back half of the pipeline: it takes the s
 |------|----------------|
 | `src/build/packager.ts` | Xcode project generation, bundle-id patching, native-messaging codegen, build, and **built-bundle verification** |
 | `src/build/installer.ts` | Move-to-`~/Applications`, LaunchServices registration, Safari toggle/restart, uninstall, legacy broker LaunchAgent cleanup |
-| `src/build/verify.ts` | `--verify`: read `pluginkit` to confirm the extension is registered **and** enabled |
+| `src/build/verify.ts` | `--verify`: read `pluginkit` to confirm the extension is registered **and** enabled; `verifySigning`: read the built `.appex`'s signature back with `codesign -dvv` on every run that asked for a team (plain `--install` counts) |
 | `src/build/tempload.ts` | `--temp-load`: stage-only path for Safari 18's "Add Temporary Extension…" |
+| `src/build/xcproj.ts` | Reads and edits the generated project in either format, the `project.pbxproj` plist or Xcode 27's JSON `project.xcproj` ([Two project formats](#two-project-formats)) |
+| `src/build/appicon.ts` | Icon Composer `AppIcon.icon` so the app icon follows the system appearance ([App icon](#app-icon-follows-the-system-appearance)) |
 
 ---
 
 ## Requirements
 
+### Installing aqueduct
+
+Aqueduct needs macOS and Node 18 or later. Most people get it through viaduct, which runs aqueduct whenever you convert for Safari:
+
+```bash
+npm install -g @magicelk235/viaduct
+viaduct <input> [options]
+```
+
+To install aqueduct on its own:
+
+```bash
+npm install -g @magicelk235/aqueduct
+aqueduct <input> [options]
+```
+
+`viaduct <input>` without `--browser` runs exactly the same conversion as `aqueduct <input>`, with the same flags ([[CLI Reference]]). The Viaduct Mac app also runs aqueduct, through the viaduct package.
+
+### Xcode
+
 Packaging needs a **full Xcode install, not just the Command Line Tools**. Both `xcrun safari-web-extension-packager` and `xcodebuild` ship inside Xcode.app; a bare CLT install has neither.
 
-`viaduct --doctor` checks the toolchain before you commit to a build (`doctor()` in `src/cli.ts`). It probes each dependency and prints a fix hint on failure:
+`aqueduct --doctor` checks the toolchain before you commit to a build (`doctor()` in `src/cli.ts`). It probes each dependency and prints a fix hint on failure:
 
-- `xcrun`, `xcodebuild` → "Requires a full Xcode install (not just CLT)."
-- `safari-web-extension-packager` → resolved via `xcrun --find`.
-- `plutil`, `pluginkit`, `ditto`, `osascript`, `lsregister` → part of macOS.
+- `xcrun` → "Install Xcode command line tools."
+- `safari-web-extension-packager` → resolved via `xcrun --find`; "Requires a full Xcode install (not just CLT)."
+- `xcodebuild` → "Requires full Xcode."
+- `plutil`, `ditto`, `osascript`, `lsregister` → part of macOS; `pluginkit` is checked with no hint.
 
 `lsregister` is not on `PATH`; its absolute location is pinned in `installer.ts` as `LSREGISTER` (`/System/Library/Frameworks/CoreServices.framework/…/Support/lsregister`).
 
@@ -43,21 +66,21 @@ The packager writes a host app target plus a Safari-extension `.appex` target in
 
 ## Bundle-identifier patching
 
-`patchProjectBundleIds()` (`packager.ts`) forces every `PRODUCT_BUNDLE_IDENTIFIER` in the generated `project.pbxproj` to the intended value: app targets get `bundleId`, extension targets get `bundleId.Extension`. The two rewrites avoid a collision where both targets end up with the same id, the appex regex is written so a user bundle id that itself ends in `.Extension` isn't rewritten into the appex id on a re-run, which would leave both targets identical (`b0c81a1`). The same pass grants `ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES` to every sandboxed target that lacks it, because `xcrun` only grants it to the app target, without it the appex's `URLSession` can't resolve any host and the native proxy dies.
+`patchProjectBundleIds()` (`packager.ts`) forces every `PRODUCT_BUNDLE_IDENTIFIER` in the generated project file (`project.pbxproj`, or `project.xcproj` on Xcode 27, see [Two project formats](#two-project-formats)) to the intended value: app targets get `bundleId`, extension targets get `bundleId.Extension`. The two rewrites avoid a collision where both targets end up with the same id, the appex regex is written so a user bundle id that itself ends in `.Extension` isn't rewritten into the appex id on a re-run, which would leave both targets identical (`b0c81a1`). The same pass grants `ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES` to every sandboxed target that lacks it, because `xcrun` only grants it to the app target, without it the appex's `URLSession` can't resolve any host and the native proxy dies.
 
-The default id comes from `defaultBundleId(appName)` → `com.viaduct.<slug>`. The slug strips non-alphanumerics and drops leading digits (a `CFBundleIdentifier` segment starting with a digit is rejected by parts of Apple's toolchain). It keeps the clean slug **only when the slug is a lossless rendering of the name** — i.e. the name is already `[A-Za-z][A-Za-z0-9]*`. Otherwise (the slug dropped or reordered anything: non-ASCII, a hyphen/underscore, a leading digit, all-symbol) it derives a stable per-name suffix from a SHA-1 of the original name. This is what stops two distinct names that *reduce to the same non-empty slug* — `Foo`/`1Foo`, `Cafe`/`Café`, `MyExt`/`My-Ext` — from collapsing to one id and shadowing each other in LaunchServices; the earlier code only hashed when the slug was *entirely* empty, so those pairs collided (`92fa2ee`). Covered by `test/derive-app-name.test.js` and `test/default-bundle-id.test.js`.
+The default id comes from `defaultBundleId(appName)` → `com.viaduct.<slug>`. The `com.viaduct` prefix predates the rename to aqueduct and was kept, so re-converting an extension keeps the bundle id an earlier install used. The slug strips non-alphanumerics and drops leading digits (a `CFBundleIdentifier` segment starting with a digit is rejected by parts of Apple's toolchain). It keeps the clean slug **only when the slug is a lossless rendering of the name** — i.e. the name is already `[A-Za-z][A-Za-z0-9]*`. Otherwise (the slug dropped or reordered anything: non-ASCII, a hyphen/underscore, a leading digit, all-symbol) it derives a stable per-name suffix from a SHA-1 of the original name. This is what stops two distinct names that *reduce to the same non-empty slug* — `Foo`/`1Foo`, `Cafe`/`Café`, `MyExt`/`My-Ext` — from collapsing to one id and shadowing each other in LaunchServices; the earlier code only hashed when the slug was *entirely* empty, so those pairs collided (`92fa2ee`). Covered by `test/derive-app-name.test.js` and `test/default-bundle-id.test.js`.
 
 The app name itself is sanitized upstream by `deriveAppName(rawName)`, which **whitelists** letters (any script), digits, `-`, and `_` and drops everything else. The name becomes a directory, an `xcodebuild` scheme, and part of the bundle id, and is passed verbatim to `--app-name`, which writes it into the generated `.xcodeproj` XML, so a whitelist (not a blacklist) closes XML / scheme / make-variable injection via characters like `< > & " $ \` ( ) |` (`ba89cc7`).
 
 ### Two project formats
 
-Xcode 27 changed what `safari-web-extension-packager` writes. Up to Xcode 26 the project is a `project.pbxproj` plist; from Xcode 27.2 it is `project.xcproj`, a JSON document with trailing commas where each target carries a `"build-settings": { ... }` object of string and string-array values. Every project patch viaduct makes (`setBuildVersion`, `patchProjectBundleIds`, `unsandboxAppTarget`, `grantDownloadsFolder`, `writeAppearanceAwareIcon`) goes through `src/build/xcproj.ts`, which opens whichever file the project has and edits the JSON form as text, block by block, so Xcode's formatting and the trailing commas (which `JSON.parse` rejects) survive. The icon bundle is registered as a `{ "path": "AppIcon.icon", "target-membership": [...] }` line next to the catalog's, with the group chain above it giving the directory on disk.
+Xcode 27 changed what `safari-web-extension-packager` writes. Up to Xcode 26 the project is a `project.pbxproj` plist; from Xcode 27.2 it is `project.xcproj`, a JSON document with trailing commas where each target carries a `"build-settings": { ... }` object of string and string-array values. Every project patch aqueduct makes (`setBuildVersion`, `patchProjectBundleIds`, `unsandboxAppTarget`, `grantDownloadsFolder`, `writeAppearanceAwareIcon`) goes through `src/build/xcproj.ts` (`0ae45ba`). `readProjectFile` opens whichever file the project has, `project.pbxproj` first, and the JSON form is edited as text, one `"build-settings"` block at a time, so Xcode's formatting and the trailing commas (which `JSON.parse` rejects) survive. The appex's block is the one whose `PRODUCT_BUNDLE_IDENTIFIER` ends in `.Extension` (`isExtensionBlock`), and a missing setting is inserted after a named neighbour; the outgoing-network and Downloads keys go right after `ENABLE_APP_SANDBOX`. The icon bundle is registered as a `{ "path": "AppIcon.icon", "target-membership": [...] }` line next to the catalog's, with the group chain above it giving the directory on disk. Covered by `test/xcproj-format.test.js`.
 
-Before this (v1.17.0 and earlier, on Xcode 27.2), every patch looked for the plist only and silently did nothing. The built app still verified, because the packager had already been given the right bundle id, but the appex had no outgoing-network entitlement, so the native proxy and the WebSocket tunnel failed on every host ("A server with the specified hostname could not be found"); the container app stayed sandboxed, so native messaging could not launch a host; the version stayed `1.0`, so Safari served stale resources across reinstalls; and the Dock icon stayed the packager's white tile. Measured on Claude in Chrome 1.0.104: every `/v1/messages` call answered 401 in the browser (the org only allows the Chrome extension origin) and the proxy retry failed to resolve the host. The entitlements of a built app are the quick check: `codesign -d --entitlements :- "<App>.app/Contents/PlugIns/<App> Extension.appex/Contents/MacOS/<App> Extension"` must list `com.apple.security.network.client`.
+Before this (v1.17.0 and earlier, on Xcode 27.2; fixed in v1.18.0), every patch looked for the plist only and silently did nothing. The built app still verified, because the packager had already been given the right bundle id, but the appex had no outgoing-network entitlement, so the native proxy and the WebSocket tunnel failed on every host ("A server with the specified hostname could not be found"); the container app stayed sandboxed, so native messaging could not launch a host; the version stayed `1.0`, so Safari served stale resources across reinstalls; and the Dock icon stayed the packager's white tile. Measured on Claude in Chrome 1.0.104: every `/v1/messages` call answered 401 in the browser (the org only allows the Chrome extension origin) and the proxy retry failed to resolve the host. The entitlements of a built app are the quick check: `codesign -d --entitlements :- "<App>.app/Contents/PlugIns/<App> Extension.appex/Contents/MacOS/<App> Extension"` must list `com.apple.security.network.client`.
 
 > ### ⚠️ The differentiator: verify the *compiled* `.appex`, not the project files
 >
-> Patching `project.pbxproj` is best-effort. The authoritative check is `verifyBuiltBundleId(appPath, bundleId)` (`packager.ts`), which reads the **built** `Info.plist` of both the app and the compiled `.appex` and confirms their `CFBundleIdentifier`s match intent (`e3e3007`).
+> Patching the project file is best-effort. The authoritative check is `verifyBuiltBundleId(appPath, bundleId)` (`packager.ts`), which reads the **built** `Info.plist` of both the app and the compiled `.appex` and confirms their `CFBundleIdentifier`s match intent (`e3e3007`).
 >
 > This is the check the previous generation lacked: it patched the project but never verified the compiled `.appex`, so Safari could end up registering the **packager-default id** for the wrong extension. `verifyBuiltBundleId` handles both bundle layouts, macOS nests everything under `Contents/`, iOS `.app`s are flat, resolving the `Info.plist` dir per-bundle so iOS builds don't spuriously fail (the old macOS-only `Contents/` paths returned `null` for every iOS app, which the caller treats as a fatal mismatch). If it returns `ok: false`, the build aborts rather than registering the wrong extension with Safari.
 
@@ -103,7 +126,7 @@ The reason for the breadth: a preference cache alone was not enough. Xcode write
 
 **When a detected team still can't sign.** Detection can only be as good as what the machine reports: a certificate expires, an account is revoked, a free team hits Apple's app-id limit. When a team that came from **detection** fails the build for a *signing* reason (`No Account for Team`, `No signing certificate`, `requires a development team`, `No profiles for`, a profile that doesn't match), the build is retried **ad-hoc** rather than throwing the whole conversion away, and returns `adHocFallback: true`. `convert.ts` then treats the run as ad-hoc throughout, so the install skips the team-signed path, the "Allow Unsigned Extensions" warning prints, and the signature check expects ad-hoc instead of failing the run. A team the user **named** with `--team <id>` is never downgraded this way: that is a deliberate request for a signature that survives Safari quitting, so the run fails and says why. Covered by `test/xcodebuild-signing-failure.test.js`.
 
-**Reading a failed build.** `xcodebuild` splits a failure across both streams: the diagnostics that say *why* go to **stdout**, while **stderr** carries only run-destination noise and `** BUILD FAILED **`. viaduct printed stderr and fell back to stdout only when stderr was empty, which it never is, so every signing error was reported as a build failure with no cause, in the terminal and in bug reports alike ([#15](https://github.com/magicelk235/Viaduct-CLI/issues/15)). `xcodebuildDiagnostics()` now collects the `error:` lines from both streams, de-duplicated across targets (xcodebuild repeats each one per target), capped at 20, and falls back to the tail of the raw output when a failure carries no diagnostic at all.
+**Reading a failed build.** `xcodebuild` splits a failure across both streams: the diagnostics that say *why* go to **stdout**, while **stderr** carries only run-destination noise and `** BUILD FAILED **`. Aqueduct used to print stderr and fall back to stdout only when stderr was empty, which it never is, so every signing error was reported as a build failure with no cause, in the terminal and in bug reports alike ([#15](https://github.com/magicelk235/Viaduct-CLI/issues/15)). `xcodebuildDiagnostics()` now collects the `error:` lines from both streams, de-duplicated across targets (xcodebuild repeats each one per target), capped at 20, and falls back to the tail of the raw output when a failure carries no diagnostic at all.
 
 The build returns `{ builtApp, derivedDir, adHocFallback? }` with the app still sitting in DerivedData, the installer moves it in one hop (no copy onto the synced project tree) and then deletes `derivedDir`, keeping the signature/seal untouched.
 
@@ -113,7 +136,7 @@ The build returns `{ builtApp, derivedDir, adHocFallback? }` with the app still 
 
 **Quirk.** `safari-web-extension-packager` composites the extension's icon onto an opaque **white** plate (gradient + shadow baked into every `AppIcon.appiconset` PNG). macOS 26 then wraps that PNG in its glass squircle, so the Dock/Finder icon of a converted extension stays white in Dark Mode while every other app icon goes dark.
 
-**Handling.** `src/build/appicon.ts`, called from `convert.ts` right after `setBuildVersion`, writes an Icon Composer bundle `AppIcon.icon` next to every `Assets.xcassets` the pbxproj references and registers it (a `PBXFileReference` with `lastKnownFileType = folder.iconcomposer.icon`, a child of the same `PBXGroup`, and a `PBXBuildFile` in the same Resources phase). Xcode 26+ prefers the `.icon` over an `appiconset` of the same name, compiles both appearances into `Assets.car` (`NSAppearanceNameAqua` / `NSAppearanceNameDarkAqua` icon groups, plus the tintable mono variant), and renders the flat `AppIcon.icns` fallback for macOS < 26 from the same bundle. The packager's appiconset is left untouched.
+**Handling.** `src/build/appicon.ts`, called from `convert.ts` right after `setBuildVersion`, writes an Icon Composer bundle `AppIcon.icon` next to every `Assets.xcassets` the pbxproj references and registers it (a `PBXFileReference` with `lastKnownFileType = folder.iconcomposer.icon`, a child of the same `PBXGroup`, and a `PBXBuildFile` in the same Resources phase). On Xcode 27's `project.xcproj` the registration is the JSON line described under [Two project formats](#two-project-formats). Xcode 26+ prefers the `.icon` over an `appiconset` of the same name, compiles both appearances into `Assets.car` (`NSAppearanceNameAqua` / `NSAppearanceNameDarkAqua` icon groups, plus the tintable mono variant), and renders the flat `AppIcon.icns` fallback for macOS < 26 from the same bundle. The packager's appiconset is left untouched.
 
 The bundle has one layer, the extension's own glyph, chosen by `sourceIconFor`: the largest `icons` entry, else the largest `action.default_icon`, PNG or SVG only, and only if the file is actually staged (anything else leaves the packager's icon in place). The plate is a **single white automatic-gradient `fill` and nothing else**. macOS 27 renders every icon style from that: Default uses the fill as authored, Dark replaces it with the system dark plate, Clear and Tinted go mono, all derived at draw time from the same `Assets.car`. Authoring a `dark` fill specialization (as the first version did, `0.14/0.14/0.15`) is worse, not better: on macOS 27 the system honors it and the plate comes out visibly lighter than every other Dark-style icon on the desktop (`57,56,60` sampled against the system's `39,37,39`); with no specialization the plate is pixel-identical to Apple's own icons. Liquid Glass translucency is on at `0.3`, the value current macOS 27 icons ship with (Icon Composer's default `0.5` visibly washes brand colors toward the plate). Two details that were found empirically with `actool`:
 
@@ -132,8 +155,8 @@ Verifying a change here is fiddly: IconServices returns the generic document ico
 
 1. **Move, not copy**, the built app to the target dir (default `~/Applications`, overridable with `--install-dir`) via `moveBundle`, a same-volume rename is atomic and leaves no duplicate behind, and preserves the signature/seal (`bd3bbc7`). It does **not** re-sign: a plain `codesign --sign -` would strip the entitlements and Safari would stop registering the appex.
 2. **Register with LaunchServices** via `lsregister -f <dest>`.
-3. **Ad-hoc only** (`!opts.signed && opts.safariRestart`): quit Safari, `defaults write com.apple.Safari AllowUnsignedAppExtensions -bool true`, then relaunch Safari. A team-signed build skips this whole dance because it loads without the toggle. `--no-safari-restart` also skips it (gentler mode).
-4. **Launch the host app once** (`open <dest>`) so Safari actually registers the appex.
+3. **Ad-hoc only** (`!opts.signed && opts.safariRestart`): quit Safari and `defaults write com.apple.Safari AllowUnsignedAppExtensions -bool true`; Safari is reopened after step 4. A team-signed build skips this whole dance because it loads without the toggle. `--no-safari-restart` also skips it (gentler mode).
+4. **Launch the host app once** (`open <dest>`) so Safari actually registers the appex. With `--background-launch` both launches stay in the background: `open -g -j <dest>` for the app and `open -g -a Safari` for the reopen, so neither takes focus.
 5. Confirm with `pluginkit`, `bundleRegistered()` matches the **appex** id (`<bundleId>.Extension`), not a bare substring, so it doesn't report success when only the app (not the extension) appears.
 
 ### The host app runs while Safari does

@@ -155,8 +155,8 @@ A single object per extension (batch + `--json` is rejected, one extension at a 
 ```json
 {
   "name": "My Extension",
-  "appName": "My Extension",
-  "bundleId": "com.viaduct.my-extension",
+  "appName": "MyExtension",
+  "bundleId": "com.viaduct.MyExtension",
   "version": "1.2.3",
   "manifestVersion": 3,
   "platforms": "all",
@@ -185,6 +185,8 @@ A single object per extension (batch + `--json` is rejected, one extension at a 
 ```
 
 On a corrupt archive or missing manifest, JSON mode still emits parseable output rather than a stack trace: `{ "error": "<message>", "convertible": false }`.
+
+`appName` is the extension name with spaces and punctuation other than `-`/`_` removed (`deriveAppName`), and `bundleId` is the default `defaultBundleId` gives that name. The `com.viaduct.` prefix dates from before the rename to aqueduct and was kept, so a reconverted extension keeps the bundle id it was first installed under.
 
 ### Report file (`--report <file>`)
 

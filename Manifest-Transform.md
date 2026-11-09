@@ -1,8 +1,8 @@
 # Manifest Transform
 
-How viaduct rewrites a Chrome `manifest.json` into one Safari will load, plus the `declarativeNetRequest` sanitizer and the Safari compat-data tables that drive it.
+How aqueduct rewrites a Chrome `manifest.json` into one Safari will load, plus the `declarativeNetRequest` sanitizer and the Safari compat-data tables that drive it.
 
-> **Scope.** This page covers the **manifest rewrite**: the `manifest.json` keys viaduct deletes, injects, and reshapes, and the DNR rule files it edits on disk. The *analysis* that decides what to strip (JS scanning, issue reporting, severity) lives on **[[Analyzer]]**; the runtime `browser`/`chrome` emulation those strips lean on lives on **[[Runtime Shim]]**. Where a transform only makes sense together with a Safari behavior, the deep "why" is on **[[Safari Quirks]]**.
+> **Scope.** This page covers the **manifest rewrite**: the `manifest.json` keys aqueduct deletes, injects, and reshapes, and the DNR rule files it edits on disk. The *analysis* that decides what to strip (JS scanning, issue reporting, severity) lives on **[[Analyzer]]**; the runtime `browser`/`chrome` emulation those strips lean on lives on **[[Runtime Shim]]**. Where a transform only makes sense together with a Safari behavior, the deep "why" is on **[[Safari Quirks]]**.
 
 All code references are to `src/manifest/manifest.ts`, `src/manifest/compat-data.ts`, `src/manifest/dnr.ts`, and, for the pipeline steps that mutate the manifest object outside the pure transform, `src/convert.ts`, `src/runtime/shim.ts`, and `src/input/stage.ts`.
 
@@ -59,7 +59,7 @@ A stripped permission whose API the shim still *emulates* (in `SHIMMED_PERMISSIO
 
 ### MV3 service worker → non-persistent background page
 
-`(bd3bbc7)` This is **not** done in `transformManifest`. `convertServiceWorkerToBackgroundPage` (`src/runtime/shim.ts`, called from `convert.ts`) builds a `background.html` (SW-lifecycle shim, polyfill, hoisted `importScripts` targets, then the SW itself as a `<script>`), writes it, and rewrites the manifest to:
+`(bd3bbc7)` This is **not** done in `transformManifest`. `convertServiceWorkerToBackgroundPage` (`src/runtime/shim.ts`, called from `convert.ts`) builds a `background.html` (SW-lifecycle shim, polyfill, compat shim, optional identity polyfill, hoisted `importScripts` targets, then the SW itself as a `<script>`), writes it, and rewrites the manifest to:
 
 ```js
 manifest.background = { page: BACKGROUND_PAGE_FILENAME, persistent: false };
@@ -72,7 +72,7 @@ with the comment `// MV3 (Safari) rejects persistent background: "A manifest_ver
 `(e9ba1e3)` Safari never dispatches `action.onClicked` to a converted background, so a popup-less, code-driven toolbar button is inert. The pipeline (`convert.ts`) prefers, in order:
 
 1. **`wireActionHotkey`**: a **popover-free** in-page hotkey that toggles the extension; the toolbar button stays inert, avoiding Safari's un-closable popover.
-2. **`wireActionClickBridge`**: fallback **synthetic popup** (`__viaduct-action.html`) that, on open, replays the shim-captured `onClicked` listeners for the active tab and closes itself.
+2. **`wireActionClickBridge`**: fallback **synthetic popup** (`__viaduct-action.html`, a file name kept from before the rename to aqueduct) that, on open, replays the shim-captured `onClicked` listeners for the active tab and closes itself.
 
 `transformManifest` deliberately **does not** guess a `default_popup` when the background registers `action.onClicked`, it leaves the slot empty so the click bridge can replay the real handler instead of hijacking it into an orphan popover `(5b1bd03)`. This is a high-level summary; the full popover mechanics are on **[[Safari Quirks]]**.
 
@@ -137,7 +137,7 @@ Three tables:
 | `omnibox`, `declarativeContent` | removed | No Safari surface; reshape to popup / content scripts. |
 | `fileBrowserHandler`, `fileSystemProvider`, `documentScan`, `printing`, `certificateProvider`, `vpnProvider`, `wallpaper`, … | removed | ChromeOS/enterprise-only; always drop on Safari. |
 
-(The `SHIMMED_PERMISSIONS` entries above are the ones tagged "shimmed"; everything else is a bare removal. The full tables carry ~40 permissions and ~40 API patterns.)
+(The `SHIMMED_PERMISSIONS` entries above are the ones tagged "shimmed"; everything else is a bare removal. The full tables carry 47 permissions and 41 API patterns.)
 
 ---
 

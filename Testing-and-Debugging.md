@@ -2,13 +2,7 @@
 
 How the converter is tested, how to run the suite, the manifest corpus behind it, and the field protocol for debugging a converted extension running live in Safari.
 
-> **Read this first, the suite is a local artifact, not part of the public repo.** In `.gitignore`, under the comment *"Tests, per-extension reports, and project notes, kept local, not pushed"*:
-> ```gitignore
-> test/
-> reports/
-> CLAUDE.md
-> ```
-> **Only one test file is committed to the public repo: `test/content-blocker.test.js`**: it predates the ignore rule and was never un-tracked. `git ls-files test/` returns exactly that one path. The working tree holds ~25 test files and a `reports/extension-tests/` folder, but those are **local-only** developer artifacts. This page documents the real local suite so a maintainer with the working tree can run and extend it, it does **not** describe what a fresh `git clone` gets. A clean checkout ships the single content-blocker test.
+> **The suite is committed.** `test/` used to be gitignored, back when the suite was local-only, and for a while `test/content-blocker.test.js` was the only tracked test. Once CI gated publishing on `npm test`, an ignored suite meant the gate ran whatever happened to be committed (19 of 51 files at that point), so `c0cdd48` *"Track the test suite CI already gates on"* tracked the whole directory. A fresh `git clone` gets every test file. What stays local is `reports/` (per-extension QA notes) and the real extension corpus in `test extensions/`, both gitignored.
 
 ---
 
@@ -32,72 +26,70 @@ Two things follow from that definition:
 
 `npm run typecheck` runs `tsc --noEmit` and is the fast "did I break the types" check, it does not emit `dist/` and does not run any test.
 
+CI runs the same two commands. The *Conversion regression* workflow (`.github/workflows/conversion-regression.yml`) runs on every push to `main` and every pull request: its *Build, typecheck, test* job runs `npm run typecheck` then `npm test`, and its *Corpus analyze* job builds and runs `--analyze --json` over two synthesized extensions, one MV2 and one MV3, failing if either stops being convertible or reports a blocking issue. *Publish to npm* (`.github/workflows/publish.yml`) runs `npm test` again before it publishes a release.
+
 ---
 
-## The test suite (local-only)
+## The test suite
 
-The working tree carries **~25 `test/*.test.js` files, ~127 `test(...)` cases in total**. Every one except `content-blocker.test.js` is gitignored and lives only on the maintainer's machine. Grouped by the subsystem each exercises:
+`test/` holds **110 `*.test.js` files, about 570 `test(...)` cases in total**. Most are named after the behavior they pin (`tabs-get-current-non-tab.test.js`, `dnr-partial-rules.test.js`). The tables below are a selection, grouped by the subsystem each exercises:
 
 ### Runtime shim, messaging, actions, injection
 
-| File | Committed? | Covers |
-|---|---|---|
-| `action-click-bridge.test.js` | local | `chrome.action`/`browserAction` click → popup/handler bridge |
-| `action-hotkey.test.js` | local | keyboard-command → action dispatch |
-| `action-popup-autowire.test.js` | local | auto-wiring a declared `default_popup` when the extension expects a click event |
-| `sendmessage-relay-scope.test.js` | local | `runtime.sendMessage` relay targeting / scope correctness |
-| `sender-url-normalize.test.js` | local | normalizing `sender.url` / `sender.origin` (the UUID-case-mismatch class of bug) |
-| `ancestor-origins-guard.test.js` | local | guarding `location.ancestorOrigins` access on Safari |
-| `page-world-inject.test.js` | local | MAIN-world vs isolated-world script injection |
-| `color-scheme-inject.test.js` | local | `prefers-color-scheme` injection into pages |
-| `self-page-url-rewrite.test.js` | local | rewriting the extension's own page URLs |
-| `offscreen-response.test.js` | local | offscreen-document request/response emulation |
-| `native-messaging-handler.test.js` | local | native-messaging host handshake / message handling |
-| `xhr-proxy.test.js` | local | the XHR/fetch proxying path |
-| `mv2-background-shim.test.js` | local | MV2 background-page shim behavior |
-| `webpack-chunk-preregister.test.js` | local | pre-registering webpack chunk loaders so bundles resolve on Safari |
+| File | Covers |
+|---|---|
+| `action-click-bridge.test.js` | `chrome.action`/`browserAction` click → popup/handler bridge |
+| `action-hotkey.test.js` | keyboard-command → action dispatch |
+| `action-popup-autowire.test.js` | auto-wiring a declared `default_popup` when the extension expects a click event |
+| `sendmessage-relay-scope.test.js` | `runtime.sendMessage` relay targeting / scope correctness |
+| `sender-url-normalize.test.js` | normalizing `sender.url` / `sender.origin` (the UUID-case-mismatch class of bug) |
+| `ancestor-origins-guard.test.js` | guarding `location.ancestorOrigins` access on Safari |
+| `page-world-inject.test.js` | MAIN-world vs isolated-world script injection |
+| `color-scheme-inject.test.js` | `prefers-color-scheme` injection into pages |
+| `self-page-url-rewrite.test.js` | rewriting the extension's own page URLs |
+| `offscreen-response.test.js` | offscreen-document request/response emulation |
+| `native-messaging-handler.test.js` | native-messaging host handshake / message handling |
+| `xhr-proxy.test.js` | the XHR/fetch proxying path |
+| `mv2-background-shim.test.js` | MV2 background-page shim behavior |
+| `webpack-chunk-preregister.test.js` | pre-registering webpack chunk loaders so bundles resolve on Safari |
 
 ### Manifest transform & analysis
 
-| File | Committed? | Covers |
-|---|---|---|
-| `content-blocker.test.js` | **public (only one)** | `scanExtension` firing the `content-blocker` issue on uBO-shaped MV2 blocking-webRequest manifests |
-| `menus-ftp-pattern.test.js` | local | `menus`/`contextMenus` URL-pattern handling incl. `ftp:` |
-| `command-shortcut-cap.test.js` | local | capping/validating declared command shortcuts |
-| `dynamic-url-strip.test.js` | local | stripping unsupported dynamic-URL constructs |
-| `scheme-rewrite.test.js` | local | URL-scheme rewriting in the manifest |
-| `empty-content-scripts.test.js` | local | handling an empty/absent `content_scripts` array |
-| `derive-app-name.test.js` | local | deriving the Safari app name from the extension |
+| File | Covers |
+|---|---|
+| `content-blocker.test.js` | `scanExtension` firing the `content-blocker` issue on uBO-shaped MV2 blocking-webRequest manifests |
+| `menus-ftp-pattern.test.js` | `menus`/`contextMenus` URL-pattern handling incl. `ftp:` |
+| `command-shortcut-cap.test.js` | capping/validating declared command shortcuts |
+| `dynamic-url-strip.test.js` | stripping unsupported dynamic-URL constructs |
+| `scheme-rewrite.test.js` | URL-scheme rewriting in the manifest |
+| `empty-content-scripts.test.js` | handling an empty/absent `content_scripts` array |
+| `derive-app-name.test.js` | deriving the Safari app name from the extension |
 
 ### Build / packaging / CDP
 
-| File | Committed? | Covers |
-|---|---|---|
-| `verify.test.js` | local | `parseEnabled`, reading `pluginkit -mv` election columns (`+`/`-`/`!`/`=`/`?`/blank) to tell if the `.appex` is enabled |
-| `detect-xcode-team.test.js` | local | `detectXcodeTeam` against stub `defaults` / `security` / `openssl` and a temp `HOME`: every preference key/domain and profile layout, plus the rule that a profile alone never nominates a team (issue #15) |
-| `xcodebuild-signing-failure.test.js` | local | `xcodebuildDiagnostics` over the real stdout/stderr split, and the ad-hoc retry: a detected team that cannot sign falls back, a team named with `--team` does not |
-| `cdp-manifest.test.js` | local | Chrome DevTools Protocol manifest path |
-| `cdp-debugger.test.js` | local | CDP debugger integration (largest suite, ~19 cases) |
+| File | Covers |
+|---|---|
+| `verify.test.js` | `parseEnabled`, reading `pluginkit -mv` election columns (`+`/`-`/`!`/`=`/`?`/blank) to tell if the `.appex` is enabled (largest file, 24 cases) |
+| `detect-xcode-team.test.js` | `detectXcodeTeam` against stub `defaults` / `security` / `openssl` and a temp `HOME`: every preference key/domain and profile layout, plus the rule that a profile alone never nominates a team (issue #15) |
+| `xcodebuild-signing-failure.test.js` | `xcodebuildDiagnostics` over the real stdout/stderr split, and the ad-hoc retry: a detected team that cannot sign falls back, a team named with `--team` does not |
+| `cdp-manifest.test.js` | Chrome DevTools Protocol manifest path |
+| `cdp-debugger.test.js` | CDP debugger integration (19 cases) |
 
 ### Parsing / codegen primitives
 
-| File | Committed? | Covers |
-|---|---|---|
-| `balanced-paren.test.js` | local | balanced-parenthesis / brace scanning used by the code transforms |
+| File | Covers |
+|---|---|
+| `balanced-paren.test.js` | balanced-parenthesis / brace scanning used by the code transforms |
 
-> The single public test, `content-blocker.test.js`, is representative of the house style: `node:test` + `node:assert/strict`, a temp-dir helper that writes a manifest and runs the real `dist/` function, no mocking framework. Add a test for any non-trivial logic change, the suite is the regression net for the 50+ real extensions the project converts.
+> `content-blocker.test.js` is representative of the house style: `node:test` + `node:assert/strict`, a temp-dir helper that writes a manifest and runs the real `dist/` function, no mocking framework. Add a test for any non-trivial logic change, the suite is the regression net for the 50+ real extensions the project converts.
 
 ---
 
 ## The corpus
 
-The suite is backed by a **manifest corpus**: a large set of real Chrome extensions the conversion logic is stress-tested against:
+The suite is backed by a **manifest corpus**: a large set of real Chrome extensions the conversion logic is stress-tested against.
 
-```bash
-npm run corpus   # build, then stress-test conversion against the local manifest corpus
-```
-
-Historically defined as `npm run build && node scripts/corpus.mjs`. Both the corpus **and its inputs are local-only**: the real extensions live in a `test extensions/` directory that is gitignored (*"Local test-extension corpus (large binaries; not source)"*), and the `scripts/` directory that held `corpus.mjs` was later removed from the repo (commit `7f971ad` *"chore: remove scripts/ and docs/ dirs"*). So `npm run corpus` is a maintainer-machine workflow, not something a clone can run. The `test/` suite is the durable, checked-in-locally regression net distilled from what the corpus runs surfaced.
+There used to be an `npm run corpus` script for it (`npm run build && node scripts/corpus.mjs`). `package.json` no longer has one: the `scripts/` directory that held `corpus.mjs` was removed from the repo (commit `7f971ad` *"chore: remove scripts/ and docs/ dirs"*), and the real extensions live in a `test extensions/` directory that is gitignored (*"Local test-extension corpus (large binaries; not source)"*). So a corpus run is a maintainer-machine workflow, not something a clone can do. CI's *Corpus analyze* job is the stand-in, with two synthesized extensions in place of the real ones. The `test/` suite is the durable, committed regression net distilled from what the corpus runs surfaced.
 
 **Where the tests came from.** The suite and CI gate were added in commit **`0dd9519`** *"test: add test suite + CI gate; fix bugs found by corpus run"*, the tests exist to lock in bugs the corpus run had just exposed. Coverage was then grown file by file:
 
@@ -122,7 +114,7 @@ When a converted extension misbehaves **in Safari**, the failure is usually a Sa
 
 2. **Drive diagnostics from the background-page console.** The **background-page console is reliable; the popup/popover console relay is flaky** and will mislead you. Open **Safari → Develop → Web Extension Background Pages** and work from there.
 
-3. **Convert with `--debug` to capture structured state.** The shim's diagnostic traces are gated behind `__C2S_DEBUG__` (top of `src/runtime/safari-compat-shim.js`, `var __C2S_DEBUG__ = false;`; the tracer reads `DBG = (typeof __C2S_DEBUG__ !== "undefined") && __C2S_DEBUG__` and stays silent otherwise). `viaduct <input> --debug` flips that gate at staging time and splices in a persistent ring-buffer logger, so every gated trace reaches both the Inspector console **and** `storage.local` under `__viaduct_debug_log__` — see [The --debug build](#the-debug-build) below for reading it back. No hand-edited source, no custom build; a plain re-convert without the flag ships a shim with no trace or ring-buffer path at all. See [[Runtime Shim]] for the gate and the traced sections.
+3. **Convert with `--debug` to capture structured state.** The shim's diagnostic traces are gated behind `__C2S_DEBUG__` (top of `src/runtime/safari-compat-shim.js`, `var __C2S_DEBUG__ = false;`; the tracer reads `DBG = (typeof __C2S_DEBUG__ !== "undefined") && __C2S_DEBUG__` and stays silent otherwise). `aqueduct <input> --debug` flips that gate at staging time and splices in a persistent ring-buffer logger, so every gated trace reaches both the Inspector console **and** `storage.local` under `__viaduct_debug_log__` — see [The --debug build](#the-debug-build) below for reading it back. No hand-edited source, no custom build; a plain re-convert without the flag ships a shim with no trace or ring-buffer path at all. See [[Runtime Shim]] for the gate and the traced sections.
 
 4. **Trace the failing flow link by link, not the end symptom.** Chain it out: outcome → did the request reach the background port → did the background post a reply → is the privileged flag set → what are the *exact string values* being compared. Each link narrows the cause to a single fact instead of a vague symptom.
 
@@ -138,20 +130,20 @@ When a converted extension misbehaves **in Safari**, the failure is usually a Sa
 
 7. **Distinguish shim-fixable from platform limits.** Some failures are Safari or extension-internal, **not converter bugs**: **WebAuthn / passkey RPID mismatches, WASM-SDK chunk loaders, and webfont CSP refusals.** Document them and move on; don't chase them as if the shim could fix them.
 
-8. **After the session, write it up.** Record a per-extension report and keep the `README.md` status table current (see below).
+8. **After the session, write it up.** Record a per-extension report and keep [[Tested Extensions]] current (see below); the README's *Tested extensions* section links there.
 
 
 <a id="the-debug-build"></a>
 ### The --debug build and its persistent log
 
-`viaduct <input> --debug` stages the shim with tracing on and a ring buffer that survives the very teardowns the console cannot: entries are `{ t, ctx, msg }` (epoch-ms timestamp, a `background`/`content`/`page` context label, the trace line), batched behind a ~1 s timer so logging never hammers `storage.local`, and capped at the **last 2000** under the reserved key `__viaduct_debug_log__` (same naming convention as `__viaduct_bookmarks__`). The writer swallows every failure — a broken storage backend costs log entries, never the extension. It also tees the two failure channels the console would otherwise own: an uncaught `error` and an `unhandledrejection` in the host script land in the ring as `[uncaught] <message> @<file>:<line>:<col>` / `[unhandled rejection] <reason>`. That is how the Bypass Paywalls Clean case was found — a top-level throw in its background script had silently killed every statement after it, including all DNR registration. The debug emit also sets the `__C2S_DEBUG` global, so the OAuth-bridge templates' call-time diagnostics ([below](#the-oauth-bridge-reports-its-own-hops)) light up in every context the shim reaches without a console visit. (`world:"MAIN"` page scripts don't load the shim, so `page-bridge.js` still needs the manual `window.__C2S_DEBUG = true`.)
+`aqueduct <input> --debug` stages the shim with tracing on and a ring buffer that survives the very teardowns the console cannot: entries are `{ t, ctx, msg }` (epoch-ms timestamp, a `background`/`content`/`page` context label, the trace line), batched behind a ~1 s timer so logging never hammers `storage.local`, and capped at the **last 2000** under the reserved key `__viaduct_debug_log__` (same naming convention as `__viaduct_bookmarks__`; both keys predate the rename to aqueduct and kept their names, so data an earlier conversion stored is still read). The writer swallows every failure — a broken storage backend costs log entries, never the extension. It also tees the two failure channels the console would otherwise own: an uncaught `error` and an `unhandledrejection` in the host script land in the ring as `[uncaught] <message> @<file>:<line>:<col>` / `[unhandled rejection] <reason>`. That is how the Bypass Paywalls Clean case was found — a top-level throw in its background script had silently killed every statement after it, including all DNR registration. The debug emit also sets the `__C2S_DEBUG` global, so the OAuth-bridge templates' call-time diagnostics ([below](#the-oauth-bridge-reports-its-own-hops)) light up in every context the shim reaches without a console visit. (`world:"MAIN"` page scripts don't load the shim, so `page-bridge.js` still needs the manual `window.__C2S_DEBUG = true`.)
 
 Two ways to read the log back:
 
 **From outside Safari** — the same on-disk store the auth log lives in (see [below](#every-auth-flow-leaves-a-record-you-can-read-afterwards)):
 
 ```bash
-viaduct --logs <app-or-bundle-id>     # e.g. viaduct --logs "TWP Translate Web Pages"
+aqueduct --logs <app-or-bundle-id>     # e.g. aqueduct --logs "TWP Translate Web Pages"
 ```
 
 prints one line per entry (`ISO time [context] message`), matching `<name>` case- and punctuation-insensitively against the storage directories under `~/Library/Containers/com.apple.Safari/Data/Library/WebKit/WebExtensions/Default/` **and** the same layout in Safari Technology Preview's container (`com.apple.SafariTechnologyPreview`). When the extension has storage in both browsers, the one written most recently wins, which is the one being exercised. It snapshots the SQLite WAL trio to a scratch dir and queries read-only, so Safari can stay open.
@@ -182,11 +174,11 @@ window.addEventListener("message", e => { if (e.data.__viaduct_rpc_reply) consol
 
 The token is minted per conversion and written next to the report as `debug-rpc.token`; a request without it is ignored at both hops, so only something that can read that file drives the extension. `target` is `background`, `content` (answered by the content script itself), `page` (any non-background extension page), `any`, or a substring of an extension page's pathname such as `sidepanel.html`. Ops: `ping` (context identity, including whether the global `browser`/`chrome` is still the native namespace, the E15 check), `call {path, args}` (`browser.<path>(...args)`, awaited; an argument of the form `{ $path: "self.browser.runtime" }` passes a live object), `get {path}` (`self.` reads the global), `same {paths}` (identity across the bridge), `describe {path}` (the property descriptor along the prototype chain: how a slot can or cannot be overridden), `watch {path}` (log every dispatch of an event to the ring; remembered in `storage.local` and re-armed when the context boots, since a listener added after boot is not the same thing as one added at boot), `eval {code}` (extension pages' CSP usually refuses it), `fetch {url, init, limit}` (a request issued from that context, with its origin, cookies and CSP, unwrapped to `{status, type, headers, length, body}` since a `Response` would cross the bridge as `{}`; this is how "does a fetch from the extension origin carry the site's session" gets a measured answer, [[Safari Quirks]] E11), and `dom {action, selector, value, limit}` with `exists | count | text | html | attrs | list | click | value` (`value` types into a contenteditable through `execCommand`, so editors see a real edit).
 
-Two things learned driving regular Safari rather than a hidden STP. A shim wrapper that hides the native (the DNR `modifyHeaders` strip, D1) can be bypassed for a measurement through the prototype: WebKit puts namespace operations on the prototype, so `call {path:"declarativeNetRequest.__proto__.updateSessionRules.call", args:[{$path:"declarativeNetRequest"}, {…}]}` reaches the native with the right `this`. And `--logs` reads whichever on-disk store it finds first, which after a redeploy can be a stale one; `call storage.local.get ["__viaduct_debug_log__"]` from the background reads the live ring.
+Two things learned driving regular Safari rather than a hidden STP. A shim wrapper that hides the native (the DNR `modifyHeaders` strip, D1) can be bypassed for a measurement through the prototype: WebKit puts namespace operations on the prototype, so `call {path:"declarativeNetRequest.__proto__.updateSessionRules.call", args:[{$path:"declarativeNetRequest"}, {…}]}` reaches the native with the right `this`. And `--logs` then read whichever on-disk store it found first, which after a redeploy could be a stale one (it now takes the store written most recently); `call storage.local.get ["__viaduct_debug_log__"]` from the background reads the live ring either way.
 
 A port, not `sendMessage`: Safari delivers a content script's `sendMessage` to the background and every extension page, and the first context to finish answers for all of them, so a page whose own listeners return `undefined` synchronously (the emulated offscreen document) wins the race against a background that answers with a Promise. Each context gets its own port and a non-matching one stays silent. A fresh port is opened per request because `onConnect` only reaches the contexts alive at connect time. Extension pages can also hop to one another over `sendMessage` (`call runtime.sendMessage {__viaduct_rpc: …}`), where Safari excludes the sender's own page and no undefined reply can race.
 
-Everything in [[Tested Extensions]] for Claude in Chrome 1.0.91 was driven this way in a hidden Safari Technology Preview (`open -g -j`, tabs created through Apple Events, the extension enabled by editing STP's `WebExtensions/Extensions.plist` while it was closed), including the agent's own chat: type into the composer with `dom value`, click *Send*, poll the panel's text, approve its plan. The pair `viaduct --logs` + this bridge replaces the scratch-copy probe below for most questions.
+Everything in [[Tested Extensions]] for Claude in Chrome 1.0.91 was driven this way in a hidden Safari Technology Preview (`open -g -j`, tabs created through Apple Events, the extension enabled by editing STP's `WebExtensions/Extensions.plist` while it was closed), including the agent's own chat: type into the composer with `dom value`, click *Send*, poll the panel's text, approve its plan. The pair `aqueduct --logs` + this bridge replaces the scratch-copy probe below for most questions.
 
 ### Two things the RPC bridge can't do for you
 
@@ -309,7 +301,7 @@ injected file misbehaves, confirm it is in `staged_extension/`, declared in the 
 manifest, and present in the installed bundle. This costs one shell command and
 invalidates whole branches of speculation.
 
-**Do not build viaduct-internal channels on `runtime.sendMessage`.** It broadcasts to
+**Do not build aqueduct-internal channels on `runtime.sendMessage`.** It broadcasts to
 every listener and the **first `sendResponse` wins**, so the converted extension's own
 background handler can consume the message and answer with its own shape. Tampermonkey
 did exactly that, on all twelve retries, and the reply came back as `undefined` rather
@@ -333,7 +325,7 @@ remains unverified. A wrong platform claim in the wiki is more expensive than a 
 
 ## Per-extension reports (local-only)
 
-After a debug session, the outcome is captured as a per-extension report under **`reports/extension-tests/`**, following a **problem → process → solution → what's left** structure. Like `test/`, **`reports/` is gitignored**: these are local QA notes, **not shipped** to the public repo.
+After a debug session, the outcome is captured as a per-extension report under **`reports/extension-tests/`**, following a **problem → process → solution → what's left** structure. **`reports/` is gitignored**: these are local QA notes, **not shipped** to the public repo.
 
 They were introduced in commit **`7bd822d`** *"docs: add per-extension Safari test reports + live-testing debug protocol"*, which added reports for real extensions, `uBlock-Origin.md`, `Bitwarden.md`, `Grammarly.md`, and an index `README.md` (e.g. *"uBlock (working), Bitwarden (UI works; WASM SDK …)"*). They record which extensions convert cleanly, which have platform-limited pieces, and what remains open.
 

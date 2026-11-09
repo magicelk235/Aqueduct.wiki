@@ -1,15 +1,17 @@
 # Safari Quirks
 
-This page is the cross-cutting reference for the specific Safari/WebKit behaviors `viaduct` works around. It's organized by **quirk**, not by source file, the subsystem pages ([[Manifest Transform]], [[Runtime Shim]], [[Analyzer]], [[OAuth Bridge]], [[Build and Install]]) link *into* here for the "why is Safari like this" explanation.
+This page is the cross-cutting reference for the specific Safari/WebKit behaviors aqueduct works around. It's organized by **quirk**, not by source file, the subsystem pages ([[Manifest Transform]], [[Runtime Shim]], [[Analyzer]], [[OAuth Bridge]], [[Build and Install]]) link *into* here for the "why is Safari like this" explanation.
 
 Each entry follows the same shape:
 
 > **Quirk**: what Safari does or doesn't do.
 > **Symptom**: how it breaks a converted extension.
-> **Handling**: what viaduct does about it.
+> **Handling**: what aqueduct does about it.
 > **Source**: file + commit.
 
 Every entry cites the commit that introduced or fixed it. Safari version notes reflect Safari 18.x / 26 unless stated otherwise.
+
+Many code names on this page still say viaduct: shim globals such as `__viaductFireClick`, the `__viaduct-` port names, the `viaduct-*.js` templates. They date from before the project was renamed aqueduct, and the current code still uses them.
 
 ---
 
@@ -43,7 +45,7 @@ See [[Manifest Transform]] for the transform pass and [[Runtime Shim]] for the c
 
 **Symptom.** The extension builds and installs but never appears in Safari's extension list on current Safari.
 
-**Handling.** viaduct injects `browser_specific_settings.safari` with a `strict_min_version` (default `15.4`, override `--min-safari`) and **no** maximum cap.
+**Handling.** Aqueduct injects `browser_specific_settings.safari` with a `strict_min_version` (default `15.4`, override `--min-safari`) and **no** maximum cap.
 
 **Source.** `src/manifest/manifest.ts` (`transformManifest`, the `browser_specific_settings` block), README "no maximum cap".
 
@@ -63,18 +65,18 @@ See [[Manifest Transform]] for the transform pass and [[Runtime Shim]] for the c
 
 **Symptom.** The toolbar button is completely dead in Safari, clicking it does nothing, because the event that drives it is never delivered.
 
-**Handling.** viaduct wires one of **two paths, in strict priority order.** Both start from the same heuristic (`backgroundRegistersActionOnClicked`: the background source references `onClicked` alongside `action`/`browserAction`) and both must run **before** the SW→page conversion so the background scripts are still on the manifest for static scanning.
+**Handling.** Aqueduct wires one of **two paths, in strict priority order.** Both start from the same heuristic (`backgroundRegistersActionOnClicked`: the background source references `onClicked` alongside `action`/`browserAction`) and both must run **before** the SW→page conversion so the background scripts are still on the manifest for static scanning.
 
-> **`setPopup` opt-out.** The heuristic returns **false** when the same background source calls `(browser|page)Action.setPopup({popup:"…"})` with a **non-empty** popup. Such a button is **popup-driven**, not onClicked-driven, its `onClicked` handler is usually a no-op or a conditional fallback, and the real UI is a popup wired at runtime, which Safari honors. Treating it as onClicked-driven made both paths hijack the button: the bridge injected a transparent stub `default_popup` that overrode the runtime `setPopup`, so the extension's real popup never opened. This is what killed **TWP (Translate Web Pages)**: its toolbar button sets `popup/popup.html` via `setPopup` at startup, and its `browserAction.onClicked` handler only acts when `translateClickingOnce` is on (off by default), so clicking the button opened an empty gray stub and there was no way to trigger a translation. An empty `setPopup({popup:""})` **clears** the popup and does *not* opt out, that button is genuinely onClicked-driven. The scan is **collective across all background files**, not a per-file short-circuit: viaduct prepends its own shim to `background.scripts`, and the shim references `onClicked` + `action` but never calls `setPopup`, so a per-file "onClicked here, no setPopup here → wire it" would fire on the shim before ever reaching the bundle's real `setPopup` in `background.js`. A non-empty `setPopup` **anywhere** in the background wins (`6f63db2`).
+> **`setPopup` opt-out.** The heuristic returns **false** when the same background source calls `(browser|page)Action.setPopup({popup:"…"})` with a **non-empty** popup. Such a button is **popup-driven**, not onClicked-driven, its `onClicked` handler is usually a no-op or a conditional fallback, and the real UI is a popup wired at runtime, which Safari honors. Treating it as onClicked-driven made both paths hijack the button: the bridge injected a transparent stub `default_popup` that overrode the runtime `setPopup`, so the extension's real popup never opened. This is what killed **TWP (Translate Web Pages)**: its toolbar button sets `popup/popup.html` via `setPopup` at startup, and its `browserAction.onClicked` handler only acts when `translateClickingOnce` is on (off by default), so clicking the button opened an empty gray stub and there was no way to trigger a translation. An empty `setPopup({popup:""})` **clears** the popup and does *not* opt out, that button is genuinely onClicked-driven. The scan is **collective across all background files**, not a per-file short-circuit: aqueduct prepends its own shim to `background.scripts`, and the shim references `onClicked` + `action` but never calls `setPopup`, so a per-file "onClicked here, no setPopup here → wire it" would fire on the shim before ever reaching the bundle's real `setPopup` in `background.js`. A non-empty `setPopup` **anywhere** in the background wins (`6f63db2`).
 
 #### Path 1, In-page hotkey (popover-free, **preferred**)
 
-The actual toggle lives in the content script's `runtime.onMessage` listener, so viaduct reproduces the toggle *entirely in the page*, with **no toolbar popup and no popover** (Safari's popover, see A6, is un-closable, avoiding it is the whole point).
+The actual toggle lives in the content script's `runtime.onMessage` listener, so aqueduct reproduces the toggle *entirely in the page*, with **no toolbar popup and no popover** (Safari's popover, see A6, is un-closable, avoiding it is the whole point).
 
 - The compat shim loads before the bundle's content script and **captures** the content script's `runtime.onMessage` listeners into `self.__viaductMsgListeners`. This capture runs in **every content-script context unconditionally** — it must *not* be gated on a "was a hotkey wired?" check derived from `chrome.runtime.getManifest()`, because Safari **strips `content_scripts` from `getManifest()` inside a content script**, so that check reads false and the capture silently never installs. When it was gated this way, the hotkey replayed to an empty listener list and did nothing (live: SuperDev Pro's `Cmd+Shift+S` sidebar toggle, `190133d`). Capturing always costs only a few listener refs and the array is simply never read when no hotkey script exists.
 - `extractActionMessage` **statically reads** the message literal the background's `onClicked` handler sends to the tab, it searches a 600-char window after the `onClicked` registration for `sendMessage(tab, {…})` and lifts the `{…}` object (e.g. `{type:"TOGGLE_SHELL"}`). Only single-level brace literals qualify; a dynamic/computed message fails and falls through to Path 2.
 - `wireActionHotkey` generates a content script that, on a keyboard shortcut, replays that captured message directly to the captured listeners, reproducing the onClicked toggle.
-- **Shortcut selection:** it reuses a declared `commands` key when the binding is unambiguous, `_execute_action`, or a lone declared command. This is safe precisely *because* Safari never fires `commands.onCommand`, so that key was otherwise dead; viaduct then **deletes that now-inert command** so Safari doesn't reserve the combo. With several ambiguous commands it doesn't guess and falls back to **`Ctrl+Shift+Y`**.
+- **Shortcut selection:** it reuses a declared `commands` key when the binding is unambiguous, `_execute_action`, or a lone declared command. This is safe precisely *because* Safari never fires `commands.onCommand`, so that key was otherwise dead; aqueduct then **deletes that now-inert command** so Safari doesn't reserve the combo. With several ambiguous commands it doesn't guess and falls back to **`Ctrl+Shift+Y`**.
 - **Key mapping:** the generated content script matches on `KeyboardEvent.key`, so `parseCombo` maps a *named* WebExtensions key token to its DOM form — `Up`→`ArrowUp`, `Space`→`" "`, `Comma`/`Period`/`PageUp`/`Home`/`End`/… — rather than the bare token. A token it can't map (e.g. a media key) makes `parseCombo` return `null`, and the caller falls back to the `Ctrl+Shift+Y` default rather than wiring a shortcut that can never fire. A command like `Ctrl+Shift+Up` previously wired `key:"up"`, which no `e.key` ever equals, so the hotkey was silently dead (`92fa2ee`).
 - **Requirements:** the message must be statically determinable **and** the extension must have content scripts. When wired, the toolbar button is intentionally left inert.
 
@@ -84,7 +86,7 @@ The actual toggle lives in the content script's `runtime.onMessage` listener, so
 
 Used **only** when the hotkey can't be wired (dynamic message, or no content scripts).
 
-- viaduct adds a tiny **transparent** `default_popup` (`ACTION_BRIDGE_HTML`), transparent so the popover shows no fill, though Safari still draws its own gray chrome at a minimum size.
+- Aqueduct adds a tiny **transparent** `default_popup` (`ACTION_BRIDGE_HTML`), transparent so the popover shows no fill, though Safari still draws its own gray chrome at a minimum size.
 - On open, the popup script calls **`chrome.runtime.getBackgroundPage()`**. This is the crucial detail: `getBackgroundPage()` is the **only** thing that wakes a suspended Safari background, **`runtime.sendMessage` does NOT wake it**, so it can't be used here. `getBackgroundPage()` both wakes the background and returns the one canonical background page.
 - The popup then calls `__viaductFireClick(id)` on that page, which **replays the real `onClicked` listeners in the background realm** (so their `tabs.sendMessage` correctly reaches the content script). The call is **deduped on the id** so retries (which cover wake latency, up to 80 tries × 100 ms) fire exactly one toggle.
 - **Safari limitation:** a toolbar popup **always** draws a popover that script cannot close, `window.close()` / `blur()` / refocus are all ignored. So this path shows a brief popover that dismisses on the next interaction. This is exactly why Path 1 is preferred.
@@ -97,7 +99,7 @@ Used **only** when the hotkey can't be wired (dynamic message, or no content scr
 
 **Quirk.** A `permissions` entry that is a host match pattern with a scheme Safari's validator can't parse (`chrome://favicon/`, `ws://…`) isn't merely ignored the way a stray `https://site/*` in `permissions` is. Safari treats the entire manifest as invalid and refuses to load the extension.
 
-**Symptom.** The converted app installs, signs cleanly, and registers with pluginkit (`viaduct --list` shows it), but Safari never adds it to its extension state and it doesn't appear in Settings → Extensions. A restart doesn't help. The extension is dead, not degraded. Tampermonkey shipped `chrome://favicon/` in `permissions` and hit exactly this (#11).
+**Symptom.** The converted app installs, signs cleanly, and registers with pluginkit (`aqueduct --list` shows it), but Safari never adds it to its extension state and it doesn't appear in Settings → Extensions. A restart doesn't help. The extension is dead, not degraded. Tampermonkey shipped `chrome://favicon/` in `permissions` and hit exactly this (#11).
 
 **Handling.** `transformManifest` drops any `permissions` / `optional_permissions` entry that looks like a host pattern (`includes("://")`) and fails `matchPatternError`, the same filter already applied to `host_permissions`. A plain permission name (`tabs`) has no scheme and is untouched; a legal `https://` pattern passes `matchPatternError`, so the deliberate warn-don't-move behavior for a misplaced-but-grantable host pattern (see the MV3 branch in `analyzeManifest`) is preserved. The analyzer reports the unparseable-scheme case as auto-fixed rather than telling the author to move a value Safari can't grant in `host_permissions` either.
 
@@ -208,7 +210,7 @@ precondition for believing any negative live result. Grant it from the toolbar i
 
 **Symptom.** A red error on Stylus and Violentmonkey in Settings → Extensions, with nothing actually broken.
 
-**Handling.** viaduct drops reserved commands that are a bare `{}`, after the action hotkey is wired (that step reads the declared commands).
+**Handling.** Aqueduct drops reserved commands that are a bare `{}`, after the action hotkey is wired (that step reads the declared commands).
 
 **Source.** `src/manifest/manifest.ts` (`dropEmptyReservedCommands`), `c22f8b3`; test `test/empty-reserved-command.test.js`.
 
@@ -295,7 +297,7 @@ Ports needed their own path: a port's `sender` is the same fresh-object-per-read
 
 **Handling (by API):**
 
-| Namespace | What viaduct does |
+| Namespace | What aqueduct does |
 |---|---|
 | `storage.sync` | Routed to `storage.local`, Safari has no iCloud sync, so data persists but does **not** sync across devices. Per-area `sync.onChanged` is synthesized as a filtered relay of the global `storage.onChanged` to match Chrome's area-scoped, single-arg event. |
 | `sidePanel` | Stubbed/emulated, opens via the action popover (Safari 17.4+), tab fallback on older; opens the page the extension actually configured (`side_panel.default_path` or a `setOptions({path})` call), not a hardcoded guess. |
@@ -355,7 +357,7 @@ as enabled in the popup, and never ran on a single page.
 **Symptom.** Scripts are managed correctly and have no effect.
 
 **Handling.** The background publishes its registry to `storage.local` on every
-register, update and unregister, and viaduct injects a content script (only into
+register, update and unregister, and aqueduct injects a content script (only into
 extensions that asked for the `userScripts` permission) that reads it at
 `document_start`, matches the page URL itself, and evaluates what applies. Storage
 rather than messaging: `runtime.sendMessage` broadcasts to every listener and the first
@@ -445,7 +447,7 @@ Restarts make it worse rather than better. Safari rebuilds the background consta
 
 ### C7. An extension page's `navigator.serviceWorker` has no registration, so `ready` never settles
 
-**Quirk.** Chrome registers an MV3 background service worker against the extension origin, which makes `navigator.serviceWorker` inside an extension PAGE a live handle on the background. That is the basis of the documented web-page ↔ background channel: the page hands an extension-origin iframe a `MessagePort` with `window.postMessage`, and the iframe forwards it on with `(await navigator.serviceWorker.ready).active.postMessage(msg, [port])`. viaduct converts the worker into a background page, so the extension origin has no service-worker registration at all. Measured in a converted extension page on Safari 26: `getRegistrations()` → `[]`, `controller` → `null`, and `ready` stays pending indefinitely (still unsettled after 6 s).
+**Quirk.** Chrome registers an MV3 background service worker against the extension origin, which makes `navigator.serviceWorker` inside an extension PAGE a live handle on the background. That is the basis of the documented web-page ↔ background channel: the page hands an extension-origin iframe a `MessagePort` with `window.postMessage`, and the iframe forwards it on with `(await navigator.serviceWorker.ready).active.postMessage(msg, [port])`. Aqueduct converts the worker into a background page, so the extension origin has no service-worker registration at all. Measured in a converted extension page on Safari 26: `getRegistrations()` → `[]`, `controller` → `null`, and `ready` stays pending indefinitely (still unsettled after 6 s).
 
 **Symptom.** The `await` never returns. Nothing throws, no console anywhere shows an error, and the extension looks installed and enabled while doing absolutely nothing. Live on Kondo, whose web app (`app.trykondo.com`) talks to the extension only through that port: the site loaded, sign-in worked, and the extension never answered a single request, so the app sat empty. The toolbar popup looked equally broken for an unrelated reason — Kondo's popup is a redirect (`window.open(app) ; window.close()`), and Safari's popover cannot be closed by script (A5), so it lingers as an empty grey panel even though the tab does open.
 
@@ -495,7 +497,7 @@ Restarts make it worse rather than better. Safari rebuilds the background consta
 
 ### C11. `permissions.contains` throws for a permission name Safari doesn't implement
 
-**Quirk.** Safari's native `permissions.contains`, `request` and `remove` check every name in `permissions` against the ones Safari implements, and throw for anything else: *"Invalid call to permissions.contains(). The 'permissions' value is invalid, because 'privacy' is not a valid permission."* Chrome answers `false` for an optional permission the user hasn't granted. viaduct strips Safari-unsupported names such as `privacy` from the manifest, so the extension can never hold them, but its code still asks.
+**Quirk.** Safari's native `permissions.contains`, `request` and `remove` check every name in `permissions` against the ones Safari implements, and throw for anything else: *"Invalid call to permissions.contains(). The 'permissions' value is invalid, because 'privacy' is not a valid permission."* Chrome answers `false` for an optional permission the user hasn't granted. Aqueduct strips Safari-unsupported names such as `privacy` from the manifest, so the extension can never hold them, but its code still asks.
 
 **Symptom.** Whatever awaited the call dies with that error. Live on AdGuard AdBlocker 5.5.3: its engine start checks `contains({permissions: ['privacy']})` for the WebRTC stealth option, so the background logged *"Cannot be started"* and no filtering ever ran.
 
@@ -592,7 +594,7 @@ Three further limits, from the same source files, in case that ever changes:
 
 Point 3 re-measured on **Safari 27.0 / macOS 27.0** (2026-09-22): a `responseHeaders` rule removing `content-security-policy` and `x-frame-options` on `sub_frame` requests to `claude.ai/cic/`, registered through the native `updateSessionRules` so the shim's own strip could not intercept it, resolves, is listed back by `getSessionRules`, and the framed document is still refused on its `frame-ancestors` (E11). Still parsed, stored, never applied.
 
-**Re-measured on Safari Technology Preview 27 (2026-10-29), and the table above is wrong about request headers.** Two raw extensions built with Apple's packager (no viaduct transforms), identical except for the permission token, each with one static `modifyHeaders` rule setting `user-agent` on `httpbin.org/headers` plus a `block` control. With `declarativeNetRequest`: Safari's own `User-Agent` on the navigation and on an XHR, block rule works. With `declarativeNetRequestWithHostAccess`: `User-Agent: viaduct-dnr-probe` on both, block rule works. So Safari applies request-header rules only when that permission is declared, and every earlier measurement ran on a viaduct conversion, which strips it (`compat-data.ts` calls it unrecognized; Safari accepts it). Response headers stay unapplied with the permission too: a rule removing `x-frame-options` and setting `content-language` on `httpbin.org/response-headers` left both untouched for the background page's `fetch` and for a page XHR. That is WebKit bug 263818, still open as a duplicate of the reopened 253696, and it is why no extension can lift a site's `frame-ancestors` (E11).
+**Re-measured on Safari Technology Preview 27 (2026-10-29), and the table above is wrong about request headers.** Two raw extensions built with Apple's packager (no aqueduct transforms), identical except for the permission token, each with one static `modifyHeaders` rule setting `user-agent` on `httpbin.org/headers` plus a `block` control. With `declarativeNetRequest`: Safari's own `User-Agent` on the navigation and on an XHR, block rule works. With `declarativeNetRequestWithHostAccess`: the rule's own `User-Agent` value on both, block rule works. So Safari applies request-header rules only when that permission is declared, and every earlier measurement ran on an aqueduct conversion, which strips it (`compat-data.ts` calls it unrecognized; Safari accepts it). Response headers stay unapplied with the permission too: a rule removing `x-frame-options` and setting `content-language` on `httpbin.org/response-headers` left both untouched for the background page's `fetch` and for a page XHR. That is WebKit bug 263818, still open as a duplicate of the reopened 253696, and it is why no extension can lift a site's `frame-ancestors` (E11).
 
 **Symptom.** Anything whose bypass *is* a header rewrite silently does nothing after conversion. Live: Bypass Paywalls Clean spoofs `User-Agent` to Googlebot, pins `Referer` to google.com and strips `Cookie` for 146 of its 802 session rules; on Safari every one of those sites behaves as if the extension were not installed. Its `block` rules, which are most of the ruleset, do work.
 
@@ -660,7 +662,7 @@ Point 3 re-measured on **Safari 27.0 / macOS 27.0** (2026-09-22): a `responseHea
 
 **Symptom.** Only in testing: a local test server is the wrong place to check a DNR rule.
 
-**Handling.** None needed in viaduct. Test DNR behavior against a public host ([[Testing and Debugging]]).
+**Handling.** None needed in aqueduct. Test DNR behavior against a public host ([[Testing and Debugging]]).
 
 ### D3. Enabled rule count over Safari's limit
 
@@ -702,7 +704,7 @@ The first two versions of this fix looked correct and still lost, and the reason
 
 **Symptom.** Backend calls return 401; a CORS-bypass ruleset can't be shipped (it would need to set `sec-fetch-site`, and Safari's DNR never applies header rules at all per D1).
 
-**Handling.** viaduct routes blocked backend requests through an out-of-process **native-host proxy** (`SafariWebExtensionHandler`), which sets the Chrome `Origin` server-side. The shim's `gatherCookieHeader` sources the Cookie header from **`chrome.cookies.getAll({url})`**: which reads Safari's real cookie jar **including httpOnly cookies** (works from popup/bg, both of which hold the `cookies` permission), and carries it through the proxy message, falling back to `document.cookie` only when the cookies API is unavailable. Requires the `nativeMessaging` permission; the analyzer notes when it's absent.
+**Handling.** Aqueduct routes blocked backend requests through an out-of-process **native-host proxy** (`SafariWebExtensionHandler`), which sets the Chrome `Origin` server-side. The shim's `gatherCookieHeader` sources the Cookie header from **`chrome.cookies.getAll({url})`**: which reads Safari's real cookie jar **including httpOnly cookies** (works from popup/bg, both of which hold the `cookies` permission), and carries it through the proxy message, falling back to `document.cookie` only when the cookies API is unavailable. Requires the `nativeMessaging` permission; the analyzer notes when it's absent.
 
 **Source.** `src/runtime/safari-compat-shim.js` (`gatherCookieHeader`, `proxyFetch`, `headersToObj`), `src/manifest/dnr.ts` (`needsAnthropicCorsBypass`), `src/runtime/oauth-bridge.ts`, `6071347`.
 
@@ -750,13 +752,13 @@ Because those entries are ours and cannot run below 18.4, `raiseMinVersionForMai
 
 **Symptom.** A trailing string method on that `undefined` throws at module load, leaving a blank popup (Salesforce Inspector Reloaded).
 
-**Handling.** `guardAncestorOriginsAccess` guards the `[0]` read in staged source so the call sees `""`. The receiver walk-back class is restricted to a dotted-identifier `Location` chain (`location`, `window.location`, `self.location`, …) — it excludes `)` and `]`, so the match can't start mid-expression at the `)` of a `foo().ancestorOrigins…` and emit unbalanced parentheses in the wrapped output. That's latent (real bundles never call through to `ancestorOrigins`), but a token rewrite must never be able to produce invalid JS (`92fa2ee`).
+**Handling.** `guardAncestorOriginsAccess` guards the `[0]` read in staged source so the call sees `""`. The receiver walk-back class is restricted to a dotted-identifier `Location` chain (`location`, `window.location`, `self.location`, …) — it excludes `)` and `]`, so the match can't start mid-expression at the `)` of a `foo().ancestorOrigins…` and emit unbalanced parentheses in the wrapped output. That's latent (real bundles never call through to `ancestorOrigins`), but a token rewrite must never be able to produce invalid JS (`92fa2ee`). The guard finds each `.ancestorOrigins[0]` read first and walks back from it to the start of the chain. A pattern that began at the receiver retried from every position of a long identifier run, which is quadratic, and a Floccus conversion sat in this step for over half an hour (`5664653`).
 
-**Source.** `src/convert.ts` (`guardAncestorOriginsAccess`), `src/input/stage.ts` (`ANCESTOR_ORIGINS_RE`), `02c4007`, `92fa2ee`. Test: `test/ancestor-origins-guard.test.js`.
+**Source.** `src/input/stage.ts` (`guardAncestorOriginsAccess`, `ANCESTOR_INDEX_RE`, `receiverChainStart`), called from `src/convert.ts`, `02c4007`, `92fa2ee`, `5664653`. Tests: `test/ancestor-origins-guard.test.js`, `test/ancestor-origins-guard-linear.test.js`.
 
-### E3b. The `browser_specific_settings` viaduct adds has no `gecko` block
+### E3b. The `browser_specific_settings` aqueduct adds has no `gecko` block
 
-**Quirk.** Not Safari's, ours — a hazard the conversion itself creates. `strict_min_version` has exactly one home, `browser_specific_settings.safari`, so viaduct **adds** that object to a Chrome manifest that had no `browser_specific_settings` at all. A cross-browser bundle then finds the container present and reads the Firefox block out of it, and the idiom in the wild guards only the container:
+**Quirk.** Not Safari's, ours — a hazard the conversion itself creates. `strict_min_version` has exactly one home, `browser_specific_settings.safari`, so aqueduct **adds** that object to a Chrome manifest that had no `browser_specific_settings` at all. A cross-browser bundle then finds the container present and reads the Firefox block out of it, and the idiom in the wild guards only the container:
 
 ```js
 var self_hosted = !!(manifest.update_url ||
@@ -769,7 +771,7 @@ On Chrome the `&&` short-circuits on a missing container and `.gecko` is never t
 
 **Handling.** Two independent changes, because the crash needed both halves:
 
-1. `update_url` is **no longer deleted** from the manifest. Safari never fetches it, but deleting it is what made the expression above fall through to the Firefox operand in the first place, and a self-hosted bundle reads the field back at runtime. (Same reasoning as `version_name`, which viaduct has always kept.)
+1. `update_url` is **no longer deleted** from the manifest. Safari never fetches it, but deleting it is what made the expression above fall through to the Firefox operand in the first place, and a self-hosted bundle reads the field back at runtime. (Same reasoning as `version_name`, which aqueduct has always kept.)
 2. `guardGeckoSettingsAccess` optional-chains the block in staged source: `bss.gecko.x` → `bss.gecko?.x`. `undefined` is the honest answer on Safari and keeps a `bss.gecko` **presence** test false. Injecting an empty `gecko: {}` into the manifest would have been the smaller change and is the wrong one: it flips that presence test to true and sends the bundle down its Firefox path.
 
 **Source.** `src/manifest/manifest.ts` (`transformManifest`, the keep-`update_url` comment), `src/input/stage.ts` (`GECKO_SETTINGS_RE`, `guardGeckoSettingsAccess`), `src/convert.ts`. Tests: `test/manifest-update-url-kept.test.js`, `test/gecko-settings-guard.test.js`.
@@ -778,19 +780,19 @@ On Chrome the `&&` short-circuits on a missing container and `.gecko` is never t
 
 **Quirk.** Safari re-evaluates a `document_end` / `document_idle`, `all_frames` content-script group a **second time into a world that already ran it**. An `about:blank` / `about:srcdoc` subframe (and some same-origin navigations) shares its parent frame's isolated world, and Safari fires the injection for that frame again, so every file in the group is evaluated twice in one world. Chrome gives each such frame its own world and never does this.
 
-**Symptom.** The second evaluation is fatal only where a file has a **top-level `const` / `let`**: re-declaring a lexical binding throws *"Can't create duplicate variable"* and aborts the rest of the group, so the extension's content side dies (live: TWP, `const twpI18n` in `lib/i18n.js` then `const startMark` in `contentScript/pageTranslator.js`, the two errors reported). viaduct's own shim/polyfill survive the same double-eval **only because they declare with `var`**, whose re-declaration is a silent no-op. The crash surfaced only after the background stopped dying at load (A1 / `onUpdateAvailable`), which had masked it.
+**Symptom.** The second evaluation is fatal only where a file has a **top-level `const` / `let`**: re-declaring a lexical binding throws *"Can't create duplicate variable"* and aborts the rest of the group, so the extension's content side dies (live: TWP, `const twpI18n` in `lib/i18n.js` then `const startMark` in `contentScript/pageTranslator.js`, the two errors reported). aqueduct's own shim/polyfill survive the same double-eval **only because they declare with `var`**, whose re-declaration is a silent no-op. The crash surfaced only after the background stopped dying at load (A1 / `onUpdateAvailable`), which had masked it.
 
 **Handling.** `idempotentContentScriptGlobals` demotes each **column-0 (top-level)** `const`/`let` to `var` in the files an isolated-world `content_scripts` entry references. They are module-scoped singletons assigned once; `var` keeps them **global**, which they must stay (TWP's files share `twpI18n` / `startMark` across the group), and makes the redeclaration harmless, with no change on the normal single-eval path. Scoped to content-script files only, background/popup/library files and `world:"MAIN"` scripts are untouched; minified bundles (one line, already IIFE-wrapped) are naturally skipped since only column-0 declarations match. Top-level `class` is left as-is (no real content-script bundle declares one bare at top level; that would need AST work). Paths are normalized like `collectReferencedPaths` (`^\.?/`, `\`→`/`) so `/lib/x.js`, `./lib/x.js`, and backslash forms all resolve.
 
 **Source.** `src/input/stage.ts` (`idempotentContentScriptGlobals`, `TOPLEVEL_LEXICAL_RE`), `src/convert.ts`, `1f22a10`, `2dc30ca`.
 
-### E5. viaduct's polyfill overwrote an extension that ships its own `browser-polyfill.min.js`
+### E5. Aqueduct's polyfill overwrote an extension that ships its own `browser-polyfill.min.js`
 
-**Quirk.** Not a Safari behavior but a viaduct-side collision with the same fatal shape as E4: an extension that bundles its own `browser-polyfill.min.js` had that file replaced by viaduct's webextension-polyfill build. `writePolyfill` copied viaduct's copy to the fixed name `browser-polyfill.min.js` in the stage dir unconditionally, clobbering the extension's own.
+**Quirk.** Not a Safari behavior but an aqueduct-side collision with the same fatal shape as E4: an extension that bundles its own `browser-polyfill.min.js` had that file replaced by aqueduct's webextension-polyfill build. `writePolyfill` copied aqueduct's copy to the fixed name `browser-polyfill.min.js` in the stage dir unconditionally, clobbering the extension's own.
 
-**Symptom.** uBlock Origin (1.71.0, MV2) installed, enabled, was granted `*://*/*`, and rendered its toolbar badge from the background, but no content script ran on any page: no cosmetic-filter `<style>` was injected and nothing was hidden (#10). uBlock's `vapi.js` is the first of its own scripts in the content-script list and is built against uBlock's polyfill; loaded against viaduct's different build it threw, and because a throw aborts the rest of a content-script group, `contentscript.js` (the cosmetic/element-hiding engine, listed after it) never ran. The background badged because its failure path was separate.
+**Symptom.** uBlock Origin (1.71.0, MV2) installed, enabled, was granted `*://*/*`, and rendered its toolbar badge from the background, but no content script ran on any page: no cosmetic-filter `<style>` was injected and nothing was hidden (#10). uBlock's `vapi.js` is the first of its own scripts in the content-script list and is built against uBlock's polyfill; loaded against aqueduct's different build it threw, and because a throw aborts the rest of a content-script group, `contentscript.js` (the cosmetic/element-hiding engine, listed after it) never ran. The background badged because its failure path was separate.
 
-**Handling.** `writePolyfill` no longer overwrites an existing `browser-polyfill.min.js`. When the stage already contains one (the extension ships its own), viaduct writes its copy under `viaduct-browser-polyfill.min.js` and returns that name, so the manifest prepend, HTML injection, and background page all reference viaduct's copy while the extension's file stays byte-for-byte intact. webextension-polyfill is idempotent (it no-ops once `browser` exists), so loading both in sequence is harmless. The alt name is added to `wirePageWorldMainInjection`'s own-files set so it isn't mistaken for a page-world rewrite candidate.
+**Handling.** `writePolyfill` no longer overwrites an existing `browser-polyfill.min.js`. When the stage already contains one (the extension ships its own), aqueduct writes its copy under `viaduct-browser-polyfill.min.js` and returns that name, so the manifest prepend, HTML injection, and background page all reference aqueduct's copy while the extension's file stays byte-for-byte intact. webextension-polyfill is idempotent (it no-ops once `browser` exists), so loading both in sequence is harmless. The alt name is added to `wirePageWorldMainInjection`'s own-files set so it isn't mistaken for a page-world rewrite candidate.
 
 **Source.** `src/runtime/shim.ts` (`writePolyfill`, `POLYFILL_ALT_FILENAME`, `wirePageWorldMainInjection`), `622001c`.
 
@@ -877,9 +879,9 @@ Real remediation belongs to the site: a scheme source, `frame-ancestors safari-w
 | ancestor check | claude.ai JavaScript | The page decides who hosts it by matching `location.ancestorOrigins[0]` against `/^chrome-extension:\/\/([a-p]{32})$/` and an allow-list of three Chrome ids; anything else is `no_host`, and `cic_sidepanel_ready` is only posted after the host answers. `ancestorOrigins` is unforgeable and the code is served by the site. |
 | `externally_connectable` | claude.ai JavaScript | The host handshake is `window.chrome.runtime.sendMessage(<id>, {type:"get_sidepanel_host_info"})`, answered by the extension's `onMessageExternal`. Safari exposes no `chrome.runtime` to a page. This is the one gate the [[OAuth Bridge]]'s page bridge could cover, and on its own it would not matter. |
 
-Nothing on the viaduct side reaches the first three without rewriting the site's JavaScript at runtime, which is not something a converter should do. Two routes do work, both the extension's own. The classic panel: 1.0.94 still ships it and renders it when its page is opened as `sidepanel.html?mode=window`, the URL its scheduled tasks and shortcuts use; viaduct derives that query from the bundle at conversion, with no flag, and the panel document writes it into its own URL at boot ([[Runtime Shim]], [[CLI Reference]]); the panel then signs in with the OAuth token and runs the agent loop ([[Tested Extensions]]). Two things change under `mode=window`: the panel stops listening for the background's `close_side_panel` (the shim's own popover toggle covers closing), and an `EXECUTE_TASK` without a `sessionId` is ignored (scheduled tasks and shortcuts open their own window with one, so they are unaffected). And the Cowork transport that does not involve a frame at all: the background's WebSocket to Anthropic's browser bridge, over which the Claude desktop app's Cowork lists and drives connected browsers. That one was dying at the handshake on the Safari origin and now connects (E16).
+Nothing on the aqueduct side reaches the first three without rewriting the site's JavaScript at runtime, which is not something a converter should do. Two routes do work, both the extension's own. The classic panel: 1.0.94 still ships it and renders it when its page is opened as `sidepanel.html?mode=window`, the URL its scheduled tasks and shortcuts use; aqueduct derives that query from the bundle at conversion, with no flag, and the panel document writes it into its own URL at boot ([[Runtime Shim]], [[CLI Reference]]); the panel then signs in with the OAuth token and runs the agent loop ([[Tested Extensions]]). Two things change under `mode=window`: the panel stops listening for the background's `close_side_panel` (the shim's own popover toggle covers closing), and an `EXECUTE_TASK` without a `sessionId` is ignored (scheduled tasks and shortcuts open their own window with one, so they are unaffected). And the Cowork transport that does not involve a frame at all: the background's WebSocket to Anthropic's browser bridge, over which the Claude desktop app's Cowork lists and drives connected browsers. That one was dying at the handshake on the Safari origin and now connects (E16).
 
-1.0.102 closes the classic-panel route. The panel no longer reads `mode` at all. It shows the classic panel only when the account's `chrome_ext_cowork_iframe` flag is off (served by `/api/bootstrap/features`, with no local override), when the embed itself posts `cic_sidepanel_cowork_unavailable`, or when the page sits in a task window the extension opened and recorded as `chatWindowHandover:<tabId>` in `storage.session`, which only scheduled tasks and shortcuts do. With the flag on, the popover always takes the embed and stops at *"Sign in to Claude"*: the panel's own check fetches a claude.ai account endpoint with `credentials: "include"`, Safari sends no claude.ai cookies from the extension origin, and the endpoint answers 401. viaduct derives no panel query for this version, since none would change anything. What does reach the classic panel is the embed's own fallback: a page script passed with `--page-script` ([[CLI Reference]]) posts `cic_sidepanel_cowork_unavailable` to the panel when a `claude.ai/cic/` frame mounts, and the panel latches onto its classic chat, which signs in with the extension's OAuth token ([[Tested Extensions]]).
+1.0.102 closes the classic-panel route. The panel no longer reads `mode` at all. It shows the classic panel only when the account's `chrome_ext_cowork_iframe` flag is off (served by `/api/bootstrap/features`, with no local override), when the embed itself posts `cic_sidepanel_cowork_unavailable`, or when the page sits in a task window the extension opened and recorded as `chatWindowHandover:<tabId>` in `storage.session`, which only scheduled tasks and shortcuts do. With the flag on, the popover always takes the embed and stops at *"Sign in to Claude"*: the panel's own check fetches a claude.ai account endpoint with `credentials: "include"`, Safari sends no claude.ai cookies from the extension origin, and the endpoint answers 401. Aqueduct derives no panel query for this version, since none would change anything. What does reach the classic panel is the embed's own fallback: a page script passed with `--page-script` ([[CLI Reference]]) posts `cic_sidepanel_cowork_unavailable` to the panel when a `claude.ai/cic/` frame mounts, and the panel latches onto its classic chat, which signs in with the extension's OAuth token ([[Tested Extensions]]).
 
 **Source.** `src/runtime/safari-compat-shim.js` (the blocked-frame explainer); test `test/blocked-iframe-explainer.test.js`.
 
@@ -1035,7 +1037,7 @@ This is the mechanism behind the `8acef29` bisect ("Safari resolves delivery thr
 
 **Symptom.** Augmented Steam has 49 patterns on `*.steampowered.com`, and every store page drew each widget 49 times.
 
-**Handling.** viaduct guards each content-script file with a per-document mark that clears on the next task, so one injection runs once and a real reinjection still runs.
+**Handling.** Aqueduct guards each content-script file with a per-document mark that clears on the next task, so one injection runs once and a real reinjection still runs.
 
 **Source.** `src/input/stage.ts` (`guardContentScriptReruns`), `11b831c`; test `test/content-script-rerun-guard.test.js`.
 
@@ -1149,7 +1151,7 @@ The MV3→background-page conversion (A1) has to reproduce the service-worker en
 
 ### G1a. A root-absolute `importScripts` target resolved to nowhere
 
-**Quirk.** Not Safari's, viaduct's: a bug in the G1 hoist, found on Replace AI Translator API 1.0.21. Its worker sits in `src/` and imports its libraries by **root-absolute** path:
+**Quirk.** Not Safari's, aqueduct's: a bug in the G1 hoist, found on Replace AI Translator API 1.0.21. Its worker sits in `src/` and imports its libraries by **root-absolute** path:
 
 ```js
 if (typeof importScripts === "function") {

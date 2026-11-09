@@ -1,6 +1,6 @@
 # Runtime Shim
 
-The runtime shim is the single largest and most load-bearing subsystem in aqueduct. It is a ~5,900-line JavaScript file (`src/runtime/safari-compat-shim.js`) that is prepended to every content script and injected into every extension HTML page of a converted extension. Its job is to make an **unmodified Chrome extension bundle** run on Safari's Web Extension runtime, where dozens of `chrome.*` APIs are missing, partial, frozen, or behave subtly differently, **without ever throwing at the top level**.
+The runtime shim is the single largest and most load-bearing subsystem in aqueduct. It is a ~9,200-line JavaScript file (`src/runtime/safari-compat-shim.js`) that is prepended to every content script and injected into every extension HTML page of a converted extension. Its job is to make an **unmodified Chrome extension bundle** run on Safari's Web Extension runtime, where dozens of `chrome.*` APIs are missing, partial, frozen, or behave subtly differently, **without ever throwing at the top level**.
 
 Everything else in the shim is downstream of one rule.
 
@@ -8,7 +8,7 @@ Everything else in the shim is downstream of one rule.
 
 ## The cardinal rule: the shim must never throw at top level
 
-The shim is *prepended* to code it does not own. When viaduct stages a content script, the shim's source is placed above the bundle's own script in the same execution unit; in HTML pages it is a `<script>` that runs before the bundle's scripts. In both cases **a top-level throw aborts the entire script chain that follows it.** A single uncaught `TypeError` means:
+The shim is *prepended* to code it does not own. When aqueduct stages a content script, the shim's source is placed above the bundle's own script in the same execution unit; in HTML pages it is a `<script>` that runs before the bundle's scripts. In both cases **a top-level throw aborts the entire script chain that follows it.** A single uncaught `TypeError` means:
 
 - a content script that never executes (the page's DOM logic is dead),
 - a popup/options/side-panel page that renders blank (its module never evaluates),
@@ -49,7 +49,7 @@ Safari exposes `browser` in extension pages/content scripts/background, but `chr
 
 ## Where it runs, and load order
 
-viaduct wires the shim into every context an extension has:
+aqueduct wires the shim into every context an extension has:
 
 | Context | How the shim gets there | Wiring code |
 | --- | --- | --- |
@@ -67,13 +67,19 @@ The `__viaductMsgListeners` capture runs in every content-script context uncondi
 
 ## Why it's plain `.js`, not `.ts`
 
-The shim is a **real, hand-edited `.js` file**, not compiled TypeScript. The generator side (`src/runtime/shim.ts`) does exactly one thing to it: `shimSource(config)` reads the raw file and performs a **single placeholder substitution**:
+The shim is a **real, hand-edited `.js` file**, not compiled TypeScript. The generator side (`src/runtime/shim.ts`) only does string substitution on it: `shimSource(config)` reads the raw file and replaces the `__C2S_PROXY_CONFIG_JSON__` placeholder with a JSON literal. A `--debug` emit also flips the `__C2S_DEBUG__` gate and splices the debug sources over their marker lines (see Diagnostics below).
 
 ```ts
 export function shimSource(config: ShimConfig = {}): string {
-  const proxyCfg = JSON.stringify({ origin: config.chromeOrigin || "", hosts: config.proxyHosts || [], cdp: config.cdp !== false })
-    .replace(/[  ]/g, (c) => c === " " ? "\\u2028" : "\\u2029");
-  const runtime = readFileSync(join(RUNTIME_DIR, SHIM_FILENAME), "utf-8");
+  const proxyCfg = JSON.stringify({
+    origin: config.chromeOrigin || "",
+    hosts: config.proxyHosts || [],
+    cdp: config.cdp !== false,
+    panelQuery: config.panelQuery || "",
+    swFetch: config.backgroundHandlesFetch === true,
+  }).replace(/[\u2028\u2029]/g, (c) => c === "\u2028" ? "\\u2028" : "\\u2029");
+  let runtime = readFileSync(join(RUNTIME_DIR, SHIM_FILENAME), "utf-8");
+  if (config.debug) { /* flip __C2S_DEBUG__, splice debug-ring.js (and debug-rpc.js) */ }
   return runtime.split("__C2S_PROXY_CONFIG_JSON__").join(proxyCfg);
 }
 ```
@@ -146,16 +152,16 @@ This is the densest and most-iterated part of the file, because Safari's port-ro
 
 - `runtime.id` is the **App-Extension bundle id** (e.g. `"com.viaduct.Foo.Extension (TEAMID)"`, even contains regex metachars), while the URL host is a per-install **UUID**. The regex can never match → the popup port is judged "unknown", never stored, the background posts no reply → the popup hangs.
 - The UUID's **case differs** across APIs (UPPER in `getURL`, `location.href` and `sender.url`, lower in `sender.origin`), so an origin equality is always false. See [[Safari Quirks]] B4 for why the fix belongs on the sender rather than on `getURL`.
-- A `sender.url` can carry a query that `getURL(path)` never has, so exact-match allow-lists (Dark Reader) fail. The `?tabId=<n>` behind that one is viaduct's own: the shim writes it into a side panel's URL because Safari opens the panel as a popover without it. It used to write it into plain action popups too, which is what put it on Dark Reader's popup in the first place.
+- A `sender.url` can carry a query that `getURL(path)` never has, so exact-match allow-lists (Dark Reader) fail. The `?tabId=<n>` behind that one is aqueduct's own: the shim writes it into a side panel's URL because Safari opens the panel as a popover without it. It used to write it into plain action popups too, which is what put it on Dark Reader's popup in the first place.
 
 **Fix chain** (each a separate commit, because each was found live against a different real extension):
 
 - `362feb9`, rewrite `runtime.id` to the UUID host taken from `getURL("")` (where the frozen slot allows it via the mutable clone).
 - `cc611a3`, because `runtime.id` is often a **frozen exotic slot the shim genuinely cannot replace**, this is *also* fixed at conversion time: `rewriteRuntimeIdUrlMatchers` in `stage.ts` strips the `runtime.id +` prefix from port matchers so they become host-agnostic. (The shim's own comment documents that it can't win against the frozen slot and defers to this.)
-- `e90a45f`, `wrapOnConnect`/`wrapOnMessage` **lowercase `sender.url`'s host** so both sides of the routing regex agree. Reverted with the port-clone machinery in `43047af`; the matcher rewrite above had made it redundant.
+- `e90a45f`, `wrapOnConnect` (which wraps `onMessage` as well) **lowercased `sender.url`'s host** so both sides of the routing regex agree. Reverted with the port-clone machinery in `43047af`; the matcher rewrite above had made it redundant.
 - `49c41cb`, strip the `?tabId` query from popup `sender.url`, and `11a00b4` for the storage relay, which builds its sender out of `location.href` and so needed the same rule on a second path.
 - `064812b`, stop injecting `?tabId` into an action popup's URL at all. Only a real side panel gets it now, which removes the cause rather than the symptom. Honey reads its own href to decide whether it is the popover and to pick a message service, and the injected query made both answers wrong.
-- The side panel's window-mode query (`src/runtime/shim.ts` `derivePanelWindowQuery` → `ShimConfig.panelQuery`, baked into `__C2S_PROXY_CONFIG__`), the one query the shim writes into a side panel's URL on purpose. Chrome docks a side panel and opens it bare; Safari shows it as a popover, which is a standalone window, and an extension that also has a standalone form of the same page says how it wants that form opened: `windows.create({url: getURL("sidepanel.html?mode=window&sessionId=…")})`, branching on the query at first render. viaduct reads that off the bundle at conversion (the literal nearest the call, its head up to the first interpolation, complete `key=value` pairs only, the page matched the way the panel-doc block matches it, any disagreement between sites yields nothing) and the panel document writes it into its own URL at boot, synchronously, ahead of the `?tabId=` lookup, so a value read at first render sees it. Only a bare URL gets it: a page the extension opened with any query of its own (window mode with a session id, a permission-only popup) stays untouched, and a plain action popup is never touched, for the Honey reason above. `--panel-query` overrides the derivation (`""` opens the page bare). Live: Claude in Chrome 1.0.94, whose bare panel is an embed of claude.ai Safari cannot frame ([[Safari Quirks]] E11) and whose `mode=window` form is the classic panel that signs in and runs. Tests: `test/panel-window-query-derivation.test.js`, `test/panel-query.test.js`.
+- The side panel's window-mode query (`src/runtime/shim.ts` `derivePanelWindowQuery` → `ShimConfig.panelQuery`, baked into `__C2S_PROXY_CONFIG__`), the one query the shim writes into a side panel's URL on purpose. Chrome docks a side panel and opens it bare; Safari shows it as a popover, which is a standalone window, and an extension that also has a standalone form of the same page says how it wants that form opened: `windows.create({url: getURL("sidepanel.html?mode=window&sessionId=…")})`, branching on the query at first render. aqueduct reads that off the bundle at conversion (the literal nearest the call, its head up to the first interpolation, complete `key=value` pairs only, the page matched the way the panel-doc block matches it, any disagreement between sites yields nothing) and the panel document writes it into its own URL at boot, synchronously, ahead of the `?tabId=` lookup, so a value read at first render sees it. Only a bare URL gets it: a page the extension opened with any query of its own (window mode with a session id, a permission-only popup) stays untouched, and a plain action popup is never touched, for the Honey reason above. `--panel-query` overrides the derivation (`""` opens the page bare). Live: Claude in Chrome 1.0.94, whose bare panel is an embed of claude.ai Safari cannot frame ([[Safari Quirks]] E11) and whose `mode=window` form is the classic panel that signs in and runs. Tests: `test/panel-window-query-derivation.test.js`, `test/panel-query.test.js`.
 - `bf014e0`, hand back Safari's real host case from `getURL` for every argument and align `sender.origin` to it on the clone, instead of lowercasing the root args.
 - `7c39c87`, forward cloned-port methods **bound to the real port** so Safari's internal brand-check on the port object still passes.
 - `26605b7`, route content-script messages and XHR through the correct paths.
@@ -175,7 +181,7 @@ So the relay block bails out at the top when `location.protocol` is not an exten
 
 #### `navigator.serviceWorker` in an extension page, and the port tunnel behind it
 
-On Chrome the MV3 background is a service worker registered against the extension origin, so `navigator.serviceWorker` inside an extension page is a live handle on the background. Sites use it as the documented web-page ↔ background channel: the page hands an extension-origin iframe a `MessagePort` with `window.postMessage`, and the iframe forwards it on with `(await navigator.serviceWorker.ready).active.postMessage(msg, [port])`. viaduct converts the worker into a background page, so nothing is registered for the origin: `ready` never settles, `controller` is null, `getRegistrations()` is empty, and the awaiting bundle stops there with no error anywhere. See [[Safari Quirks]] C7 for the measurements and the live case (Kondo).
+On Chrome the MV3 background is a service worker registered against the extension origin, so `navigator.serviceWorker` inside an extension page is a live handle on the background. Sites use it as the documented web-page ↔ background channel: the page hands an extension-origin iframe a `MessagePort` with `window.postMessage`, and the iframe forwards it on with `(await navigator.serviceWorker.ready).active.postMessage(msg, [port])`. aqueduct converts the worker into a background page, so nothing is registered for the origin: `ready` never settles, `controller` is null, `getRegistrations()` is empty, and the awaiting bundle stops there with no error anywhere. See [[Safari Quirks]] C7 for the measurements and the live case (Kondo).
 
 The shim emulates the container in extension pages only — content scripts keep the web page's real registration, and a page that genuinely has a `controller` is left alone — and tunnels the traffic to the background over a `runtime.connect` port named `__c2sSwBridge`:
 
@@ -221,7 +227,7 @@ The host list and origin are computed at build time by `deriveProxyHosts(manifes
 - **httpOnly cookies** (`6071347`): Safari's third-party ITP strips the backend's cookies from an in-browser `credentials:"include"` fetch, and a session cookie like Grammarly's `grauth` is httpOnly and invisible to `document.cookie`, so the proxy retry stayed 401. The proxy sources the `Cookie` header from `chrome.cookies.getAll({url})` (which reads Safari's real jar including httpOnly), falling back to `document.cookie` only for same-host requests.
 - The proxy strips forbidden headers (`host`, `cookie`, `origin`, `referer`, …) before replaying, since the browser would have set them itself and the cookie is carried authoritatively via the message's `cookie` field.
 
-Commit `8255ebc` introduced the CORS proxy; a 178-line `test/xhr-proxy.test.js` covers it. **Safari blob downloads** (`7acf2ca`, `bfa7903`, `6c2396d`): an extension page can't trigger a normal download, so `forceBlobDownload` re-types the blob to a MIME matching the intended filename's extension (WebKit derives the download suffix from MIME) and drives the share sheet / one-click path with filename preservation.
+Commit `8255ebc` introduced the CORS proxy; `test/xhr-proxy.test.js` covers it. **Safari blob downloads** (`7acf2ca`, `bfa7903`, `6c2396d`): an extension page can't trigger a normal download, so `forceBlobDownload` re-types the blob to a MIME matching the intended filename's extension (WebKit derives the download suffix from MIME) and drives the share sheet / one-click path with filename preservation.
 
 #### WebSockets to a declared backend
 
@@ -283,9 +289,9 @@ After every explicit namespace is handled, a generic guard covers everything els
 
 ## Service-worker → background-page conversion (`convertServiceWorkerToBackgroundPage`)
 
-Safari's Web Extension model does not run an MV3 service worker the way Chrome does, so viaduct rewrites the SW into a **non-persistent background page** (`background.html`, `{ page, persistent: false }`). The generator (in `shim.ts`) assembles the page with, in order: an SW-lifecycle shim, the polyfill, the compat shim, an optional identity polyfill, the hoisted `importScripts` targets, the SW itself (as a classic `<script>` or `type="module"` depending on `swNeedsModule`), and finally any webpack chunk pre-registrations.
+Safari's Web Extension model does not run an MV3 service worker the way Chrome does, so aqueduct rewrites the SW into a **non-persistent background page** (`background.html`, `{ page, persistent: false }`). The generator (in `shim.ts`) assembles the page with, in order: an SW-lifecycle shim, the polyfill, the compat shim, an optional identity polyfill, the hoisted `importScripts` targets, the SW itself (as a classic `<script>` or `type="module"` depending on `swNeedsModule`), and finally any webpack chunk pre-registrations.
 
-- **`hoistImportScripts` / `neutralizeImportScripts` (`fc49074`).** A background page can't call `importScripts()` under CSP, so every `importScripts("a.js", "b.js")` call is located (via a proper JS lexer, `walkCode`/`matchBalancedParen` skip strings, template literals, comments, and regexes so a coincidental match inside a string is never rewritten), its static targets are emitted as classic `<script>` tags **in dependency order**, and the call itself is replaced with `void 0 /* importScripts hoisted */`. `b33698a` fixed the resolve path for a SW living in a subdirectory. The static-vs-dynamic test strips **comments** as well as string/template literals before checking for a leftover residue, so `importScripts("a.js" /*x*/, "b.js")` is still recognized as fully static — a stray comment used to read as a dynamic argument and needlessly force webpack-chunk collection + `type="module"` background loading (`92fa2ee`).
+- **`hoistImportScripts` / `neutralizeImportScripts` (`fc49074`).** A background page can't call `importScripts()` under CSP, so every `importScripts("a.js", "b.js")` call is located (via a proper JS lexer, `walkCode`/`matchBalancedParen` skip strings, template literals, comments, and regexes so a coincidental match inside a string is never rewritten), its static targets are emitted as classic `<script>` tags **in dependency order**, and the call itself is replaced with `void 0 /* importScripts hoisted to background.html */`. `b33698a` fixed the resolve path for a SW living in a subdirectory. The static-vs-dynamic test strips **comments** as well as string/template literals before checking for a leftover residue, so `importScripts("a.js" /*x*/, "b.js")` is still recognized as fully static — a stray comment used to read as a dynamic argument and needlessly force webpack-chunk collection + `type="module"` background loading (`92fa2ee`).
   A target's leading `/` is **root-absolute** — `importScripts` resolves URLs against the worker's location, so `/src/lib/actions.js` means the extension root, not the worker's directory. Joining it onto the worker's directory produced `src/src/lib/…`, which resolved to nothing, and since a call is neutralized whether or not its targets resolve, the background page came up with none of the libraries the worker imports. See [[Safari Quirks]] G1a for what that looks like from the outside; `test/importscripts-root-absolute.test.js` covers both forms.
 - **Webpack chunk pre-registration (`collectWebpackChunks`).** An MV3 SW split by webpack registers async chunks by pushing into a `webpackChunk*` global. The converter finds every file whose **first real statement** is a 2-element push into that *same* global and pre-loads them with `<script defer>`, so `require()`-ing a chunk later finds it. It rejects 3-element pushes (the 3rd element is webpack's startup callback, which would boot a foreign entry point inside the background page) and any file with real code before the push (that's an entry script, not a registration), using `CHUNK_PREFIX_RE`/`CHUNK_SUFFIX_RE` to allow only license banners and sourcemap pragmas around it. Covered by `test/webpack-chunk-preregister.test.js` and `test/mv2-background-shim.test.js`.
 
@@ -293,7 +299,7 @@ Safari's Web Extension model does not run an MV3 service worker the way Chrome d
 
 ## Popup sizing injection (`injectPopupSizing`)
 
-A page's own layout is authoritative; viaduct only ensures it isn't *smaller* than it should be. `injectPopupSizing` inserts a `c2s-popup-size` style whose size rule is a **floor, never an override** (`fb05734`, *popup sizing is a floor only, never overrides the app's own size*; `0601904`, *survives app CSS; fit content instead of a fixed box*). Two modes, driven by whether the page is a side-panel page wired as the action popup (`isSidePanel` in `convert.ts`):
+A page's own layout is authoritative; aqueduct only ensures it isn't *smaller* than it should be. `injectPopupSizing` inserts a `c2s-popup-size` style whose size rule is a **floor, never an override** (`fb05734`, *popup sizing is a floor only, never overrides the app's own size*; `0601904`, *survives app CSS; fit content instead of a fixed box*). Two modes, driven by whether the page is a side-panel page wired as the action popup (`isSidePanel` in `convert.ts`):
 
 - Default popup: `body` gets `width: fit-content; min-width: 180px` so a small popup isn't forced wide.
 - **Side-panel-as-popup** (`fullHeight`, `bf77318`, *explicit height so 100% layout fills*): a Chrome side panel fills its host, so a `height:100%` layout collapses to nothing inside Safari's auto-height popover; the shim gives it an explicit `600×400` box so the layout fills. A `:root:root:root{justify-content:flex-start}` anchor stops centered flex layouts from floating in the oversized popover.
@@ -308,26 +314,28 @@ Sizing is only half of it. Safari's popover **cannot scroll its own main frame**
 
 Three gated diagnostic mechanisms exist, all off by default so a shipped extension never logs to the user's console or writes trace state:
 
-- `__C2S_DEBUG__` (top of file, `false`) gates the trace lines (proxy/fetch routing decisions, the early-abort warning) to Web Inspector. `viaduct --debug` flips it to `true` at staging time — `shimSource({ debug: true })` rewrites the declaration by the same exact-string split/join the proxy-config token uses.
-- The same `--debug` emit splices `src/runtime/debug-ring.js` over a marker line under the gate: a persistent ring buffer that mirrors every gated trace (including `cdpLog` lines from the CDP emulation) into `storage.local` under `__viaduct_debug_log__` — `{ t, ctx, msg }` entries, `background`/`content`/`page` context labels, writes batched ~1 s, capped at the last 2000, every failure swallowed. The tee points check `typeof __C2S_DEBUG_WRITE__ === "function"`, which only a debug emit defines, so a default emit contains **no ring-buffer write path at all** (the marker stays an inert comment). Read it back with `viaduct --logs <name>` or from any extension console; see [[Testing and Debugging]].
-- The `__c2sDiagMsgs` / `__c2sDiagConn` recorders, append the last ~30 `onMessage`/`onConnect` events to `chrome.storage.local`, readable from the background console.
+- `__C2S_DEBUG__` (top of file, `false`) gates the trace lines (proxy/fetch routing decisions, the early-abort warning) to Web Inspector. `aqueduct --debug` flips it to `true` at staging time — `shimSource({ debug: true })` rewrites the declaration by the same exact-string split/join the proxy-config token uses.
+- The same `--debug` emit splices `src/runtime/debug-ring.js` over a marker line under the gate: a persistent ring buffer that mirrors every gated trace (including `cdpLog` lines from the CDP emulation) into `storage.local` under `__viaduct_debug_log__` — `{ t, ctx, msg }` entries, `background`/`content`/`page` context labels, writes batched ~1 s, capped at the last 2000, every failure swallowed. The tee points check `typeof __C2S_DEBUG_WRITE__ === "function"`, which only a debug emit defines, so a default emit contains **no ring-buffer write path at all** (the marker stays an inert comment). Read it back with `aqueduct --logs <name>` or from any extension console; see [[Testing and Debugging]]. The storage key predates the rename to aqueduct and keeps its old name.
+- A `--debug` emit also splices `src/runtime/debug-rpc.js` in at the end of the outer try. It is a token-gated RPC bridge: a web page that one of the extension's content scripts runs on posts `{ __viaduct_rpc: { token, id, target, op, … } }`, the content script forwards it over a `runtime.connect` port named `__viaduct-rpc`, and the matching extension context (`background`, `content`, `page`, or a page path) answers ops like `ping`, `call` and `get`. The token is random per conversion, and without it the bridge installs nothing.
 
-These belong to viaduct's debug protocol; see [[Testing and Debugging]] for how to enable and read them.
+The `__c2sDiagMsgs` / `__c2sDiagConn` recorders that used to log the last ~30 `onMessage`/`onConnect` events were removed in `4010230`.
+
+These belong to aqueduct's debug protocol; see [[Testing and Debugging]] for how to enable and read them.
 
 
 ---
 
 ## browser-polyfill (`67e2039`)
 
-`writePolyfill(targetDir)` copies the bundled `webextension-polyfill.min.js` into the staged extension for promise-based `browser.*` parity: the polyfill no-ops when a native `browser` already exists (Safari/Firefox) and otherwise wraps `chrome.*` callbacks as promises. It must load **before** the compat shim so the shim's `browser`-namespace patches apply to the polyfilled object; `injectShimIntoHtmlPages` and `convertServiceWorkerToBackgroundPage` both emit its tag ahead of the shim tag.
+`writePolyfill(targetDir)` copies the bundled `browser-polyfill.min.js` (webextension-polyfill) into the staged extension for promise-based `browser.*` parity: the polyfill no-ops when a native `browser` already exists (Safari/Firefox) and otherwise wraps `chrome.*` callbacks as promises. It must load **before** the compat shim so the shim's `browser`-namespace patches apply to the polyfilled object; `injectShimIntoHtmlPages` and `convertServiceWorkerToBackgroundPage` both emit its tag ahead of the shim tag.
 
-If the extension **already ships its own** `browser-polyfill.min.js` (uBlock Origin does), `writePolyfill` writes viaduct's copy under `viaduct-browser-polyfill.min.js` and returns that name instead of overwriting the extension's file. The old unconditional copy replaced the exact build the extension's content scripts were compiled against, breaking them (`622001c`), see [[Safari Quirks]] E5. Since webextension-polyfill is idempotent, loading both copies in sequence is harmless.
+If the extension **already ships its own** `browser-polyfill.min.js` (uBlock Origin does), `writePolyfill` writes aqueduct's copy under `viaduct-browser-polyfill.min.js` and returns that name instead of overwriting the extension's file. The old unconditional copy replaced the exact build the extension's content scripts were compiled against, breaking them (`622001c`), see [[Safari Quirks]] E5. Since webextension-polyfill is idempotent, loading both copies in sequence is harmless.
 
 ---
 
 ## Opting out
 
-`viaduct convert --no-shim` skips shim generation and injection entirely (`generateShim: false`). The generator guards for this, `wireCdpKeepalive` and the HTML injectors don't reference a shim file that was never written. Use it only for extensions that already target Safari natively. See [[CLI Reference]].
+`aqueduct <input> --no-shim` skips shim generation and injection entirely (`generateShim: false`). The generator guards for this, `wireCdpKeepalive` and the HTML injectors don't reference a shim file that was never written. It can't be combined with `--debug`, which needs the shim. Use it only for extensions that already target Safari natively. See [[CLI Reference]].
 
 ---
 

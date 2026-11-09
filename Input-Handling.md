@@ -1,6 +1,6 @@
 # Input Handling
 
-Before viaduct can transform a manifest or emit a Safari Web Extension, it has to **get the extension onto disk and reduce it to a clean tree** rooted at `manifest.json`. That is the job of the four modules under `src/input/`:
+Before aqueduct can transform a manifest or emit a Safari Web Extension, it has to **get the extension onto disk and reduce it to a clean tree** rooted at `manifest.json`. That is the job of the four modules under `src/input/`:
 
 | Stage | File | Entry point | Job |
 |-------|------|-------------|-----|
@@ -19,7 +19,7 @@ The pipeline that wires these together (input → stage → transform → build)
 
 `downloadExtension(url, scratchDir)` accepts two URL shapes and returns the local path to the saved archive.
 
-**Exported functions:** `isUrl`, `extractStoreId`, `crxEndpoint`, `downloadExtension`.
+**Exported functions:** `isUrl`, `extractStoreId`, `crxEndpoint`, `storeEndpoints`, `downloadExtension`.
 
 ### Accepted URL forms
 
@@ -43,11 +43,11 @@ https://clients2.google.com/service/update2/crx
   &x=<urlencoded "id=<id>&installsource=ondemand&uc">
 ```
 
-The endpoint gates on `prodversion`: if the extension's `minimum_chrome_version` is newer than the Chrome version viaduct claims, the answer is **204 with an empty body**, not an error. Chrome majors ship every few weeks, so any hardcoded value eventually starts declining extensions.
+The endpoint gates on `prodversion`: if the extension's `minimum_chrome_version` is newer than the Chrome version aqueduct claims, the answer is **204 with an empty body**, not an error. Chrome majors ship every few weeks, so any hardcoded value eventually starts declining extensions.
 
 `storeEndpoints(id)` is therefore a list, tried in order:
 
-1. `CRX_PRODVERSION`, default `"138.0"`, overridable with the `VIADUCT_CRX_PRODVERSION` env var.
+1. `CRX_PRODVERSION`, default `"138.0"`, overridable with the `VIADUCT_CRX_PRODVERSION` env var (the variable kept its name from before the rename to aqueduct).
 2. `CRX_PRODVERSION_MAX` (`"9999.0"`), a version no extension can gate past.
 
 `downloadFromStore()` walks the list and stops at the first non-empty body, so the second request only happens for an extension the first claim was too old for. Measured against the live endpoint for Enhancer for YouTube (`ponfpcnoihfmfllpaingbgckeeldkhle`): `prodversion=120.0.0.0` returns 204 and 0 bytes, `130.0` and up return 200 and 498,490 bytes. This is [issue #16](https://github.com/magicelk235/Viaduct-CLI/issues/16), which surfaced through the Viaduct app's own Swift downloader, still pinned at `120.0.0.0`, and the same retry now lives there in `ChromeStore.downloadCRX`.
@@ -129,9 +129,9 @@ Archives rarely place `manifest.json` at the top level. `resolveExtensionRoot()`
 
 `stageExtension(sourceDir, stageDir, keep)` recreates `stageDir` from scratch and copies the extension into it, dropping development cruft and store metadata while preserving runtime assets. It returns the list of manifest-referenced assets that **could not** be staged (so the caller can warn).
 
-**Exported functions:** `stageExtension`, plus the source-rewrite passes that run over the staged tree, `walkScripts`, `stripDanglingSourcemaps`, `inlineImmutableEnums`, `rewriteChromeSchemeLiterals`, `rewriteRuntimeIdUrlMatchers`, `guardAncestorOriginsAccess`, `guardGeckoSettingsAccess`, `rewriteSelfPageExtensionUrls`, `idempotentContentScriptGlobals`. (The rewrite passes are Safari-compat surgery on the bundle source; they are documented under [[Manifest Transform]] / [[Safari Quirks]]. This page covers only the copy/keep behavior.)
+**Exported functions:** `stageExtension`, plus the source-rewrite passes that run over the staged tree, `walkScripts`, `guardLocaleTailMessage`, `stripDanglingSourcemaps`, `inlineImmutableEnums`, `rewriteChromeSchemeLiterals`, `rewriteNativeMessagingCalls`, `rewriteExtensionIdPlaceholderUrls`, `rewriteRuntimeIdUrlMatchers`, `guardAncestorOriginsAccess`, `guardGeckoSettingsAccess`, `rewriteExtensionOriginFromRuntimeId`, `idempotentContentScriptGlobals`, `guardContentScriptReruns`, `rewriteSelfPageExtensionUrls`, `rewriteBackgroundContextChecks`. (The rewrite passes are Safari-compat surgery on the bundle source; they are documented under [[Manifest Transform]] / [[Safari Quirks]]. This page covers only the copy/keep behavior.)
 
-> **`idempotentContentScriptGlobals`** is the one rewrite pass that takes the transformed manifest (not just the staged dir): it only touches files an isolated-world `content_scripts` entry references, demoting their top-level `const`/`let` to `var` so a second Safari evaluation of the group into a shared world can't throw *"Can't create duplicate variable"*. It normalizes each `js` path the same way `collectReferencedPaths` does (`^\.?/`, `\`→`/`). See [[Safari Quirks]] E4.
+> **`idempotentContentScriptGlobals`** is one of three rewrite passes that take the transformed manifest as well as the staged dir (`guardContentScriptReruns` and `rewriteBackgroundContextChecks` are the others): it only touches files an isolated-world `content_scripts` entry references, demoting their top-level `const`/`let` to `var` so a second Safari evaluation of the group into a shared world can't throw *"Can't create duplicate variable"*. It normalizes each `js` path the same way `collectReferencedPaths` does (`^\.?/`, `\`→`/`). See [[Safari Quirks]] E4.
 
 ### What gets dropped vs kept
 
