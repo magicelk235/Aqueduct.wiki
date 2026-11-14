@@ -71,7 +71,7 @@ with the comment `// MV3 (Safari) rejects persistent background: "A manifest_ver
 
 `(e9ba1e3)` Safari never dispatches `action.onClicked` to a converted background, so a popup-less, code-driven toolbar button is inert. The pipeline (`convert.ts`) prefers, in order:
 
-1. **`wireActionHotkey`**: a **popover-free** in-page hotkey that toggles the extension; the toolbar button stays inert, avoiding Safari's un-closable popover.
+1. **`wireActionHotkey`**: a **popover-free** in-page hotkey that toggles the extension; the toolbar button stays inert, avoiding the popover Safari draws for any toolbar popup.
 2. **`wireActionClickBridge`**: fallback **synthetic popup** (`__viaduct-action.html`, a file name kept from before the rename to aqueduct) that, on open, replays the shim-captured `onClicked` listeners for the active tab and closes itself.
 
 `transformManifest` deliberately **does not** guess a `default_popup` when the background registers `action.onClicked`, it leaves the slot empty so the click bridge can replay the real handler instead of hijacking it into an orphan popover `(5b1bd03)`. This is a high-level summary; the full popover mechanics are on **[[Safari Quirks]]**.
