@@ -57,7 +57,8 @@ src/
 │   ├── appicon.ts      Icon Composer AppIcon.icon (system derives every icon style) beside the packager's asset catalog
 │   ├── installer.ts    move app → ~/Applications, register with Safari, uninstall, broker agent
 │   ├── tempload.ts     write Safari-18 "Add Temporary Extension…" instructions
-│   └── verify.ts       check pluginkit registered/enabled the extension; read back its signature
+│   ├── verify.ts       check pluginkit registered/enabled the extension; read back its signature
+│   └── ios-device.ts   --platforms ios --install: list paired iPhones/iPads, pick one, install, verify (devicectl)
 └── templates/        copied verbatim into output (browser-polyfill + OAuth-bridge scripts)
     ├── browser-polyfill.min.js     webextension-polyfill (browser.* promises everywhere)
     ├── identity-polyfill.js        chrome.identity replacement over the OAuth bridge
@@ -116,12 +117,13 @@ src/
 
 | File | Responsibility |
 | --- | --- |
-| `packager.ts` | Wraps Apple's toolchain: `runPackager` (invokes `safari-web-extension-packager`), `patchProjectBundleIds`, `setBuildVersion`, `writeNativeHandler` / `writeAppBroker` / `unsandboxAppTarget` / `grantDownloadsFolder` (the native handler: CORS proxy, native-messaging broker, `chrome.downloads` writer), `buildXcodeProject`, `verifyBuiltBundleId`, plus toolchain probes (`pluginkitStatus`, `unsignedExtensionsAllowed`, `detectXcodeTeam`, `deriveAppName`, `defaultBundleId`). |
+| `packager.ts` | Wraps Apple's toolchain: `runPackager` (invokes `safari-web-extension-packager`), `patchProjectBundleIds`, `setBuildVersion`, `writeNativeHandler` / `writeAppBroker` / `unsandboxAppTarget` / `grantDownloadsFolder` (the native handler: CORS proxy, native-messaging broker, `chrome.downloads` writer), `buildXcodeProject`, `buildIosApp` / `packageIpa` (the iOS device build and `.ipa`), `verifyBuiltBundleId`, plus toolchain probes (`pluginkitStatus`, `unsignedExtensionsAllowed`, `detectXcodeTeam`, `deriveAppName`, `defaultBundleId`). |
 | `xcproj.ts` | `readProjectFile` / `writeProjectFile` plus settings-block helpers (`editSettingsBlocks`, `getSetting`, `setSetting`, `isExtensionBlock`). Xcode 27's packager writes `project.xcproj`, a JSON document with trailing commas, instead of `project.pbxproj`; every patcher in `packager.ts` and `appicon.ts` reads the project through here and handles whichever file it finds (`0ae45ba`). |
 | `appicon.ts` | `writeAppearanceAwareIcon(...)` writes an Icon Composer `AppIcon.icon` (one white fill plus the extension's glyph; macOS 27 derives Dark/Clear/Tinted from it) next to every asset catalog and registers it in the project file (pbxproj or xcproj); `sourceIconFor` picks the glyph, `imageSize` sizes it, `glyphStats` / `invertsInDark` decide whether a dark silhouette is repainted white; `xcodeMajorVersion` gates it on Xcode 26+. |
 | `installer.ts` | `installToSafari(...)` moves the built app into `~/Applications` and registers it with LaunchServices/Safari; `uninstallFromSafari`, `listSafariExtensions` / `parsePluginkitList`, and cleanup of the broker LaunchAgent earlier installs wrote (`removeLegacyBrokerAgent`). |
 | `tempload.ts` | `writeTempLoadInstructions(...)`, the tiny helper for `--temp-load` (stage-only, no Xcode). |
 | `verify.ts` | `verifyInSafari(bundleId)`, reads `pluginkit` to confirm Safari registered and enabled the freshly installed extension (backs `--verify`). `verifySigning` reads the `.appex` signature back with `codesign` so a team-signed run that produced an ad-hoc bundle fails. |
+| `ios-device.ts` | `--platforms ios --install`: `listDevices` / `parseDeviceList` read the paired iPhones and iPads (and each reachable one's lock state) from `devicectl`'s JSON, `selectDevice` picks the target or explains on one line why none fits, `installOnDevice` runs `devicectl device install app`, and `verifyOnDevice` backs `--verify` with `devicectl device info apps`. See [[Build and Install]]. |
 
 > **Repo-layout note:** `CLAUDE.md` (the author's architecture writeup this page is derived from) and `reports/` are **gitignored**: kept local, not pushed. So the design doc quoted here does not appear in the public tree; the authoritative record is the source under `src/`. `test/` used to be ignored too, but it has been tracked since `c0cdd48`, because CI runs `npm test` before every publish.
 

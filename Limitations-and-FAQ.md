@@ -130,6 +130,7 @@ Recapping what you need to run aqueduct at all:
 
 - **macOS with a full Xcode install**: *not* just the Command Line Tools. The packaging and build steps call `xcrun safari-web-extension-packager` and `xcodebuild`, which ship with Xcode. (This is also why aqueduct is **macOS-only**: there is no Xcode on Windows or Linux.)
 - **Node.js 18 or newer.**
+- For `--platforms ios --install`: Xcode 15 or newer (it ships `devicectl`), an Apple ID signed in to Xcode → Settings → Accounts, and an iPhone or iPad paired with the Mac, with Developer Mode on and unlocked when the run starts.
 - **No runtime dependencies.** TypeScript and `@types/node` are the only dev dependencies.
 
 Verify your toolchain any time:
@@ -198,6 +199,14 @@ A **free personal Apple team** works, but its provisioning profile **expires abo
 Xcode caches the team id only after it has provisioned something, and it does not create a development certificate until the first signed build, so a freshly added account can leave every on-disk source empty. Open Xcode → Settings → Accounts, select the account, **Manage Certificates → + → Apple Development**; that writes both the certificate and the cached team, and the next run detects it. Or skip detection entirely and pass the id: `--team <TEAMID>`, from developer.apple.com → Account → Membership details.
 
 Until a team is found the run still completes — it warns, falls back to ad-hoc, and exits `0`. Only a team that reached `xcodebuild` and came out ad-hoc anyway is a failure.
+
+### Can I install the converted extension on my iPhone or iPad?
+
+Yes, for your own devices: `aqueduct <input> --platforms ios --install` builds the iOS app, signs it with your Apple team, and installs it on the paired device that is connected and unlocked (pass `--device <name|UDID>` when several are). Then turn it on in Settings → Apps → Safari → Extensions on the device. It has to be team-signed, so with no Apple account in Xcode the run stops before building. A free personal team's profile lasts about 7 days, after which the app stops opening until you re-run the command. `--ipa <file.ipa>` writes the app to a file instead, and `--unsigned` makes one you sign yourself; no device installs an unsigned `.ipa` as it is. Giving the extension to other people still goes through the App Store or TestFlight. See [[Build and Install]].
+
+### The iOS install says no device is connected, but my iPhone is right here.
+
+The run only picks a device that is paired, reachable and unlocked, and the `✗` line lists every paired device with what is wrong with it. `not reachable` means devicectl can't see it right now: plug it in by USB, or wake it and keep it on the Mac's Wi-Fi network. `locked` means unlock it; devicectl can't install on a locked device. A phone that is only on Wi-Fi can also drop out of reach once its screen turns off. `aqueduct --doctor` shows the same list without running a conversion.
 
 ### Every reinstall signs me out of the extension.
 

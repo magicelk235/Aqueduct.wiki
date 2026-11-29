@@ -51,7 +51,7 @@ Grouped logically. Every flag below is parsed in `cli.ts`. Booleans default to `
 | `--bundle-id` | | `<id>` | `com.viaduct.<app>` | Reverse-DNS bundle id for the host app. Default derived by `defaultBundleId` (`com.viaduct.<slug>`, leading digits stripped; an 8-hex SHA-1 suffix whenever the slug isn't a lossless copy of the name, i.e. the name has anything beyond `[A-Za-z][A-Za-z0-9]*`, so distinct names stay distinct). The `com.viaduct` prefix predates the rename to aqueduct and was kept, so re-converting an extension still produces the id an earlier install used. Validated: letters/digits/hyphens, dot-separated, each segment starts with a letter, 2+ segments, invalid ids exit `2`. |
 | `--app-name` | | `<name>` | extension's name | Host app name. Sanitized (`deriveAppName`) to letters/digits/`-`/`_`. |
 | `--min-safari` | | `<ver>` | `15.4` | Safari `strict_min_version`. Use `18.4` for `world:MAIN` content scripts. Validated as 1 to 3 dot-separated integers (e.g. `15.4`); invalid exits `2`. Default is `DEFAULT_MIN_SAFARI_VERSION` in `src/manifest/manifest.ts`. |
-| `--platforms` | | `all` \| `macos` \| `ios` | `macos` | Target platform(s). Anything else exits `2`. |
+| `--platforms` | | `all` \| `macos` \| `ios` | `macos` | Target platform(s). Anything else exits `2`. `ios` together with `--install` or `--ipa` builds the iOS app for a physical device (see [Signing & Install](#signing--install)); `all` still builds and installs the macOS app only. |
 
 > **README discrepancy:** aqueduct's README `## Options` block lists the `--min-safari` default as `15.4` literally, which matches `cli.ts` (the help text interpolates `DEFAULT_MIN_SAFARI_VERSION = "15.4"`). No conflict, but the source of truth is the constant, not the hard-coded README string.
 
@@ -70,13 +70,16 @@ Grouped logically. Every flag below is parsed in `cli.ts`. Booleans default to `
 
 | Flag | Argument | Default | Description |
 |------|----------|---------|-------------|
-| `--install` | | off | Install the built app to the install dir and register it with Safari. Requires a build (rejects `--no-build` / `--temp-load`, exits `2`). Targets **macOS**: rejects `--platforms ios` (exits `2`). Plain `--install` with no `--team` triggers Xcode team auto-detection (see `--team`). |
+| `--install` | | off | Install the built app to the install dir and register it with Safari. Requires a build (rejects `--no-build` / `--temp-load`, exits `2`). Plain `--install` with no `--team` triggers Xcode team auto-detection (see `--team`). With `--platforms ios` it builds the iOS app for a physical device, team-signs it, and installs it on a paired iPhone or iPad with `xcrun devicectl device install app` (`src/build/ios-device.ts`); the device comes from `--device` or is picked automatically, before anything is built. `--install-dir`, `--no-safari-restart` and `--background-launch` only apply to the macOS install. With `--platforms all` it installs the macOS app, as before. See [[Build and Install]]. |
 | `--uninstall` | `<name>` |, | Standalone mode, remove the installed `<name>.app` and unregister it. Honors `--install-dir`. See [Standalone modes](#standalone-modes). |
 | `--install-dir` | `<dir>` | `~/Applications` | Install / uninstall target directory (`src/build/installer.ts`; `~` is expanded). |
-| `--team` | `<id>` | ad-hoc / auto with `--install` | Sign with a 10-char Apple Developer Team ID → real signing, so the extension **persists across Safari quits** (no unsigned toggle). `--team auto` (or plain `--install`) auto-detects the team via `detectXcodeTeam`: Xcode's cached team list (both keys, both preference domains) or the codesigning identity in the keychain, with the provisioning profiles on disk choosing between them (newest first). A team id that appears *only* in a profile is ignored, because a profile can name a team this Mac has no account for and every build then dies on `error: No Account for Team` (issue #15). When a team does reach `xcodebuild` the result is **checked against the artifact** — `codesign -dvv` on the built `.appex` (`verifySigning`, `src/build/verify.ts`) — and a bundle that came out ad-hoc anyway **exits non-zero**, not behind `--verify`, on the same footing as an install that didn't land. When no team is found at all, the run warns up front and the announced ad-hoc fallback is a **warning, not a failure** (issue #14); an **auto-detected** team that then fails the build for a signing reason is retried ad-hoc the same way, while a team you named with `--team <id>` fails the run instead of being silently downgraded. Omit `--team` entirely for ad-hoc signing, which is left unchecked. Free personal teams expire in ~7 days, re-run to re-sign. Validated: exactly 10 uppercase alphanumerics or the literal `auto` (else exit `2`). (`a40114e`) |
-| `--verify` | | off | After `--install`, check that Safari registered the extension and that it is enabled (`src/build/verify.ts`). Requires `--install` (exits `2` otherwise). A registered-but-disabled or unregistered result makes the run exit non-zero; "enabled unknown" is best-effort and not a failure (`33e9bce`). Signing is **not** part of this flag — it is checked on every run that asks for a team (see `--team`). |
+| `--team` | `<id>` | ad-hoc / auto with `--install` | Sign with a 10-char Apple Developer Team ID → real signing, so the extension **persists across Safari quits** (no unsigned toggle). `--team auto` (or plain `--install`) auto-detects the team via `detectXcodeTeam`: Xcode's cached team list (both keys, both preference domains) or the codesigning identity in the keychain, with the provisioning profiles on disk choosing between them (newest first). A team id that appears *only* in a profile is ignored, because a profile can name a team this Mac has no account for and every build then dies on `error: No Account for Team` (issue #15). When a team does reach `xcodebuild` the result is **checked against the artifact** — `codesign -dvv` on the built `.appex` (`verifySigning`, `src/build/verify.ts`) — and a bundle that came out ad-hoc anyway **exits non-zero**, not behind `--verify`, on the same footing as an install that didn't land. When no team is found at all, the run warns up front and the announced ad-hoc fallback is a **warning, not a failure** (issue #14); an **auto-detected** team that then fails the build for a signing reason is retried ad-hoc the same way, while a team you named with `--team <id>` fails the run instead of being silently downgraded. Omit `--team` entirely for ad-hoc signing, which is left unchecked. Free personal teams expire in ~7 days, re-run to re-sign. Validated: exactly 10 uppercase alphanumerics or the literal `auto` (else exit `2`). (`a40114e`) An iOS device build (`--platforms ios` with `--install`, or `--ipa` without `--unsigned`) needs a team, because an iPhone or iPad won't install an ad-hoc app: when detection finds none the run exits `1` before converting anything, telling you to sign in to Xcode → Settings → Accounts, and a team that fails to sign fails the build with no ad-hoc retry. There is no flag for picking a keychain identity by name or SHA-1: the build uses Xcode's automatic signing with `-allowProvisioningUpdates`, and naming one identity would mean manual signing with a hand-picked profile. |
+| `--verify` | | off | After `--install`, check that Safari registered the extension and that it is enabled (`src/build/verify.ts`). Requires `--install` (exits `2` otherwise). A registered-but-disabled or unregistered result makes the run exit non-zero; "enabled unknown" is best-effort and not a failure (`33e9bce`). Signing is **not** part of this flag — it is checked on every run that asks for a team (see `--team`). With `--platforms ios` it asks the device instead (`devicectl device info apps --bundle-id`), fails the run if the app isn't there, and then prints the step left to do on the device: Settings → Apps → Safari → Extensions → enable the extension. |
 | `--no-safari-restart` | | off (restarts) | With `--install`, do **not** quit/relaunch Safari and do not set the "Allow Unsigned Extensions" toggle. |
 | `--background-launch` | | off (opens visibly) | With `--install`, launch the host app with `open -g -j` (hidden, no activation). The launch still makes PlugInKit register the appex, but no window opens over whatever is on screen. Built for the Viaduct app, which finishes its converting animation and then opens the host app itself. |
+| `--device` | `<name\|UDID>` | the only usable device | With `--platforms ios`: the iPhone or iPad to install on. Matches the device's name in any case, its UDID, or its CoreDevice identifier, exactly (no partial names). Without it, the run picks the one paired device that is reachable (USB or Wi-Fi) and unlocked; none, or more than one, stops the run with exit `1` on a single `✗` line listing every paired device and what is wrong with it (not reachable, locked). A named device that is locked or out of reach fails the same way. With `--ipa`, builds for that device so Xcode can register it with the team. Needs `--install` or `--ipa` (exit `2` otherwise). `--doctor` lists the names and UDIDs. Not persistable in a config file. |
+| `--ipa` | `<file.ipa>` | none | With `--platforms ios`: write a development-signed `.ipa` (a zip of `Payload/<App>.app`) instead of installing. Its own flag rather than `-o ….ipa`, because `-o` names the directory that holds the Xcode project, the staged extension and the report, and config files persist it. Must end in `.ipa`; rejects `--install`, `--no-build`, `--temp-load` and batch runs (exit `2`). Not persistable. |
+| `--unsigned` | | off | With `--ipa`: build with code signing off (`CODE_SIGNING_ALLOWED=NO`), for an `.ipa` you sign with your own tooling. No device installs it as it is, so it is never the default and needs this flag. Rejects `--team` and `--device` (exit `2`); a `team` from a config file is dropped with a warning instead. Not persistable. |
 
 > **README discrepancy:** aqueduct's README shows `--team [<id>]` (bracketed optional argument). In `cli.ts`, `team` is `{ type: "string" }`, the value is **not** optional at the parser level: `--team` must be followed by a value (`auto` or a team id). "Plain `--install` auto-detects" is achieved by *omitting* `--team`, not by a bare `--team`. The README also says auto-detection reads the team from "a provisioning profile". `detectXcodeTeam` never takes a team from a profile alone: only Xcode's accounts and the keychain's signing certificates nominate a team, and the profiles only pick between those.
 
@@ -105,7 +108,7 @@ Grouped logically. Every flag below is parsed in `cli.ts`. Booleans default to `
 
 | Flag | Alias | Default | Description |
 |------|-------|---------|-------------|
-| `--doctor` | |, | Standalone mode, verify local toolchain (`xcrun`, `safari-web-extension-packager`, `xcodebuild`, `plutil`, `pluginkit`, `ditto`, `osascript`, `lsregister`). See [Standalone modes](#standalone-modes). |
+| `--doctor` | |, | Standalone mode, verify local toolchain (`xcrun`, `safari-web-extension-packager`, `xcodebuild`, `plutil`, `pluginkit`, `ditto`, `osascript`, `lsregister`), then check for `devicectl` and list the paired iPhones and iPads (name, model, OS, UDID, and whether each is reachable and unlocked). See [Standalone modes](#standalone-modes). |
 | `--logs` | `<name>` |, | Standalone mode, dump the persisted `__viaduct_debug_log__` ring buffer of an installed `--debug` build. `<name>` matches the app name or bundle id (case/punctuation-insensitive) against Safari's on-disk extension storage at `~/Library/Containers/com.apple.Safari/Data/Library/WebKit/WebExtensions/Default/<bundle-id>.Extension (<team>)/LocalStorage.db` and the same layout in Safari Technology Preview's container (`com.apple.SafariTechnologyPreview`), preferring whichever store was written most recently; the WAL trio is snapshotted to a scratch dir and queried read-only, so Safari can stay open. See [Standalone modes](#standalone-modes). |
 | `--quiet` | `-q` | off | Suppress progress messages. Warnings and errors still print. Ignored when `-v` is also present (`setQuiet(quiet && !verbose)`). |
 | `--verbose` | `-v` | off | Verbose output. |
@@ -127,7 +130,7 @@ These modes run before the conversion path and do not take an input archive the 
 |------|--------------|---------------|
 | `--version` | Prints the package version (or `unknown` if unreadable). | Always `0`. |
 | `--help` / `-h` | Prints the full usage/help text. | Always `0`. |
-| `--doctor` | Runs the toolchain checks listed under [Diagnostics](#diagnostics); prints `ok`/`fail` per tool with an install hint. | `0` if **all** checks pass, `1` if any fail. |
+| `--doctor` | Runs the toolchain checks listed under [Diagnostics](#diagnostics); prints `ok`/`fail` per tool with an install hint. Then reports `devicectl` and the paired iPhones and iPads; a missing `devicectl` (Xcode before 15) or an unreadable device list is a warning, since only an iOS device install needs them. | `0` if **all** toolchain checks pass, `1` if any fail. The iOS lines never change the exit code. |
 | `--list` | Lists registered Safari Web Extensions (bundle id + path); prints a friendly note if none. | Always `0`. |
 | `--uninstall <name>` | Removes `<name>.app` from the install dir and unregisters it from Safari (`uninstallFromSafari`). Honors `--install-dir`. An empty name exits `1`. | `0` on success, `1` on failure. |
 | `--logs <name>` | Prints one line per persisted debug-log entry (`ISO time [context] message`) for the installed extension matching `<name>` (`src/runtime/debug-logs.ts`). An empty name, no match, an ambiguous match, or an extension without a recorded log exits `1` with the reason (the last one names `--debug` as the fix). | `0` on success, `1` on failure. |
@@ -147,7 +150,7 @@ aqueduct reads defaults from `./viaduct.config.json` automatically if present, o
 ```
 
 - **Precedence:** a flag the user typed on the CLI always wins; config fills the rest. (Provenance is detected by scanning `argv`, including the `-o` short alias for `--output`.)
-- **Allowed keys** (`CONFIG_KEYS`): `output`, `bundle-id`, `app-name`, `min-safari`, `platforms`, `ci`, `zip`, `no-build`, `open-xcode`, `install`, `install-dir`, `no-safari-restart`, `background-launch`, `team`, `no-shim`, `no-oauth-bridge`, `keep-module`, `panel-query`, `page-script`, `force`, `strict`, `verify`, `clean`, `debug`. One-shot/meta flags (`analyze`, `doctor`, `list`, `version`, `json`, `report`, `config`, `help`, `quiet`, `verbose`, `uninstall`, `logs`, `temp-load`) are **not** persistable.
+- **Allowed keys** (`CONFIG_KEYS`): `output`, `bundle-id`, `app-name`, `min-safari`, `platforms`, `ci`, `zip`, `no-build`, `open-xcode`, `install`, `install-dir`, `no-safari-restart`, `background-launch`, `team`, `no-shim`, `no-oauth-bridge`, `keep-module`, `panel-query`, `page-script`, `force`, `strict`, `verify`, `clean`, `debug`. One-shot/meta flags (`analyze`, `doctor`, `list`, `version`, `json`, `report`, `config`, `help`, `quiet`, `verbose`, `uninstall`, `logs`, `temp-load`, `device`, `ipa`, `unsigned`) are **not** persistable.
 - **Type-checked:** boolean keys must be a real `true`/`false`, a string like `"false"` is rejected (it would be truthy in JS and silently flip the flag on). Unknown keys warn and are skipped.
 - Config-supplied values are overlaid *before* validation, so a config `bundle-id`/`team`/`min-safari` is validated exactly like a CLI one.
 - **Batch:** per-extension keys (`output`, `app-name`, `bundle-id`) from config are dropped with a note for batch runs.
@@ -161,6 +164,7 @@ Passing multiple positionals converts each independently (`33e9bce`). Single-fil
 - `--report` (names a single file)
 - `--json` (emits one object per extension → not parseable as one stream; run one at a time)
 - `--app-name` / `--bundle-id` (apply to one extension)
+- `--ipa` (names a single file)
 
 One failing input does not abort the batch; the run exits `1` if any input failed, `0` if all succeeded. Ctrl-C mid-download is routed through cleanup so scratch dirs don't leak.
 
@@ -169,9 +173,9 @@ One failing input does not abort the batch; the run exits `1` if any input faile
 | Code | Meaning |
 |------|---------|
 | `0` | Success. Conversion completed / analysis found nothing blocking / standalone mode succeeded. |
-| `1` | Runtime failure or blocking result: conversion didn't complete, an input that doesn't exist or couldn't be downloaded, a blocking issue count `> 0` without `--force`, `--analyze` found blocking issues, an install/verify the user requested didn't land, a team that reached `xcodebuild` but produced an ad-hoc (or wrong-team, or unsigned) bundle, `--doctor` failed a check, `--uninstall` or `--logs` failed (including an empty name), or (in batch) any input failed. |
-| `2` | Usage error: unknown/invalid flag, invalid `--platforms`/`--bundle-id`/`--min-safari`/`--team`, illegal flag combination (`--install` with `--no-build`/`--temp-load`/`ios`, `--verify` without `--install`, `--debug` with `--no-shim`, `--json`/`--report` without `--analyze`), missing `<input>`, a bad `--config`/batch flag. An unknown flag or a missing `<input>` also prints the help text. |
-| `130` | Interrupted (SIGINT/SIGTERM); routed through cleanup. |
+| `1` | Runtime failure or blocking result: conversion didn't complete, an input that doesn't exist or couldn't be downloaded, a blocking issue count `> 0` without `--force`, `--analyze` found blocking issues, an install/verify the user requested didn't land, a team that reached `xcodebuild` but produced an ad-hoc (or wrong-team, or unsigned) bundle, `--doctor` failed a check, `--uninstall` or `--logs` failed (including an empty name), an iOS device build with no team that can sign, no usable iPhone or iPad (or several) for `--install`, a device install or on-device `--verify` that failed, or (in batch) any input failed. |
+| `2` | Usage error: unknown/invalid flag, invalid `--platforms`/`--bundle-id`/`--min-safari`/`--team`, illegal flag combination (`--install` with `--no-build`/`--temp-load`, `--verify` without `--install`, `--debug` with `--no-shim`, `--json`/`--report` without `--analyze`, `--ipa`/`--device`/`--unsigned` without `--platforms ios`, `--ipa` with `--install` or a path not ending in `.ipa`, `--device` without `--install`/`--ipa`, `--unsigned` without `--ipa` or with `--team`/`--device`), missing `<input>`, a bad `--config`/batch flag. An unknown flag or a missing `<input>` also prints the help text. |
+| `130` | Interrupted (SIGINT/SIGTERM); routed through cleanup. A running `xcodebuild` or `devicectl` gets the same signal first (its whole process group), and the run exits once it has stopped. |
 
 ### How `--strict` / `--force` affect exit
 
@@ -242,6 +246,20 @@ Batch-convert several extensions in one run:
 
 ```bash
 aqueduct ext-a.zip ext-b.crx ./ext-c-unpacked
+```
+
+Build for a paired iPhone or iPad, sign with the detected team, install, and confirm the app landed:
+
+```bash
+aqueduct ./my-extension.zip --platforms ios --install --verify
+aqueduct ./my-extension.zip --platforms ios --install --device "My iPhone"   # several paired devices
+```
+
+Write a signed `.ipa`, or an unsigned one to sign yourself:
+
+```bash
+aqueduct ./my-extension.zip --platforms ios --ipa ~/Desktop/MyExtension.ipa
+aqueduct ./my-extension.zip --platforms ios --ipa MyExtension.ipa --unsigned
 ```
 
 Uninstall a previously installed app:

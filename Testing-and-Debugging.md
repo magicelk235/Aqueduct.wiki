@@ -72,6 +72,11 @@ CI runs the same two commands. The *Conversion regression* workflow (`.github/wo
 | `verify.test.js` | `parseEnabled`, reading `pluginkit -mv` election columns (`+`/`-`/`!`/`=`/`?`/blank) to tell if the `.appex` is enabled (largest file, 24 cases) |
 | `detect-xcode-team.test.js` | `detectXcodeTeam` against stub `defaults` / `security` / `openssl` and a temp `HOME`: every preference key/domain and profile layout, plus the rule that a profile alone never nominates a team (issue #15) |
 | `xcodebuild-signing-failure.test.js` | `xcodebuildDiagnostics` over the real stdout/stderr split, and the ad-hoc retry: a detected team that cannot sign falls back, a team named with `--team` does not |
+| `ios-device-list.test.js` | `parseDeviceList`, `parseLockState`, `devicectlError` and `parseInstalledApp` over real `devicectl` JSON (`test/fixtures/devicectl/`, identifiers replaced): simulators and non-iOS devices dropped, the deprecated-field fallback, reachable vs. `unavailable`, the error chain of a locked-device install |
+| `ios-device-select.test.js` | `selectDevice` (one usable device, none, several, `--device` by name/UDID/identifier, locked or unreachable targets), and the CLI end to end with `devicectl` and the team sources stubbed on `PATH`: the one-line `✗` candidate list, and no team stopping the run before any device lookup or build |
+| `ios-flag-validation.test.js` | every `--device` / `--ipa` / `--unsigned` combination that exits `2`, and `--platforms ios --install` no longer being refused |
+| `cancel-stops-xcodebuild.test.js` | `SIGTERM` and `SIGINT` during a (stubbed) `xcodebuild` stop it at once, exit `130`, and remove the build's DerivedData and the conversion's scratch dir; before, the signal waited for the build to finish |
+| `cancel-stops-devicectl.test.js` | the same for a `devicectl` call that hangs in `--doctor`, outside any conversion |
 | `cdp-manifest.test.js` | Chrome DevTools Protocol manifest path |
 | `cdp-debugger.test.js` | CDP debugger integration (19 cases) |
 

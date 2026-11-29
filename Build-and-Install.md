@@ -7,6 +7,7 @@ The build-and-install subsystem is the back half of the pipeline: it takes the s
 | `src/build/packager.ts` | Xcode project generation, bundle-id patching, native-messaging codegen, build, and **built-bundle verification** |
 | `src/build/installer.ts` | Move-to-`~/Applications`, LaunchServices registration, Safari toggle/restart, uninstall, legacy broker LaunchAgent cleanup |
 | `src/build/verify.ts` | `--verify`: read `pluginkit` to confirm the extension is registered **and** enabled; `verifySigning`: read the built `.appex`'s signature back with `codesign -dvv` on every run that asked for a team (plain `--install` counts) |
+| `src/build/ios-device.ts` | `--platforms ios --install`: read the paired devices and their lock state from `devicectl`, pick the device, install with `devicectl device install app`, and check it landed for `--verify` ([iPhone and iPad](#iphone-and-ipad)) |
 | `src/build/tempload.ts` | `--temp-load`: stage-only path for Safari 18's "Add Temporary Extension…" |
 | `src/build/xcproj.ts` | Reads and edits the generated project in either format, the `project.pbxproj` plist or Xcode 27's JSON `project.xcproj` ([Two project formats](#two-project-formats)) |
 | `src/build/appicon.ts` | Icon Composer `AppIcon.icon` so the app icon follows the system appearance ([App icon](#app-icon-follows-the-system-appearance)) |
@@ -43,6 +44,7 @@ Packaging needs a **full Xcode install, not just the Command Line Tools**. Both 
 - `safari-web-extension-packager` → resolved via `xcrun --find`; "Requires a full Xcode install (not just CLT)."
 - `xcodebuild` → "Requires full Xcode."
 - `plutil`, `ditto`, `osascript`, `lsregister` → part of macOS; `pluginkit` is checked with no hint.
+- `devicectl` (`xcrun devicectl --version`), then the paired iPhones and iPads with their model, OS version, UDID, and whether each is reachable and unlocked. Only installing on a device needs these, so a missing `devicectl` (Xcode before 15) is a warning and never changes the exit code.
 
 `lsregister` is not on `PATH`; its absolute location is pinned in `installer.ts` as `LSREGISTER` (`/System/Library/Frameworks/CoreServices.framework/…/Support/lsregister`).
 
@@ -192,6 +194,42 @@ A `null` enabled state means "registered, couldn't confirm enabled", best-effort
 
 ---
 
+## iPhone and iPad
+
+`--platforms ios --install` puts the converted app on a physical device, and `--ipa` writes it to a file instead. Both build through `buildIosApp()` (`packager.ts`); the device side is `src/build/ios-device.ts`. With `--platforms ios` and neither flag the build stays the generic one described above, and `--platforms all` builds and installs the macOS app.
+
+### Picking the device
+
+Before converting anything, the CLI runs `xcrun devicectl list devices --json-output <tmp>`, and `parseDeviceList()` keeps the physical iOS and iPadOS devices: `reality` must be `physical` (simulators say `simulated`) and `platform` must be `iOS` (an iPad reports `iOS` as well) or `iPadOS`. It reads devicectl's `properties` dictionary and falls back to the `hardwareProperties`, `deviceProperties` and `connectionProperties` fields that devicectl 651 marks deprecated, since those are all an older Xcode writes. A device counts as reachable when it is paired and its connection state is anything but `unavailable`. `disconnected` means no tunnel is up yet but devicectl can open one, which is how a phone on Wi-Fi looks. For every reachable device, `devicectl device info lockState` reports `passcodeRequired`, `true` while the device is locked.
+
+`selectDevice()` then picks one. `--device` matches a name in any case, a UDID, or a CoreDevice identifier, exactly. Without it the pick is the one device that is paired, reachable and unlocked. None, several, or a named device that is locked or out of reach stops the run with exit `1` on a single `✗` line listing every paired device with its state, for example `"iPhone 15 Pro" (00008130-…, connected over Wi-Fi, locked)`. The Viaduct app shows a run's `✗` line as the reason it failed, so the whole explanation has to fit on that one line. A locked device is refused up front because devicectl can't mount the developer disk image on it, and the install would fail after the build with "The operation failed because the device was still locked."
+
+### Signing
+
+An iPhone or iPad installs only an app signed by a team whose provisioning profile lists the device, so the iOS build never falls back to ad-hoc. The team is detected as for macOS (`detectXcodeTeam`). When nothing is found the CLI exits `1` before converting, and a team that then fails to sign fails the build with the xcodebuild error and the Xcode → Settings → Accounts fix, with no ad-hoc retry. The signing flags are the macOS team-signing ones: `-allowProvisioningUpdates`, `CODE_SIGN_STYLE=Automatic`, `DEVELOPMENT_TEAM=<id>`, `CODE_SIGN_IDENTITY=Apple Development`.
+
+For an install the build first targets the device itself, `-destination id=<udid>` with `-allowProvisioningDeviceRegistration`, so Xcode registers the device with the team; a free team's profile lists only devices registered that way. xcodebuild only lists a device it already holds a connection to, though, and a phone devicectl reaches over Wi-Fi was missing from `xcodebuild -showdestinations` on Xcode 27.2, failing the build with "Unable to find a destination matching the provided destination specifier". On that error the build is retried for `generic/platform=iOS`, and then the team's profile has to list the device already. A paid team's usually does; with a free team, open Xcode → Window → Devices and Simulators with the device connected once. The app comes out of `Build/Products/Release-iphoneos`.
+
+There is no option for choosing a keychain identity by name or SHA-1. Automatic signing picks the identity, and naming one would mean manual signing with a hand-picked profile, which `-allowProvisioningUpdates` no longer maintains.
+
+A free personal team's profile expires after about 7 days, after which the app stops launching. The run prints the same re-run reminder as the macOS path after every install and every signed `.ipa`.
+
+### Installing and verifying
+
+After `verifyBuiltBundleId`, which already handles the flat iOS bundle layout, the app is moved next to the project (`<output>/<App>.app`) and installed with `xcrun devicectl device install app --device <udid> <app>`, which replaces an earlier install of the same bundle id. A failed install prints devicectl's error on one `✗` line, keeps the app, prints the `devicectl` command to retry with, and exits `1`. `devicectlError()` builds that line from the JSON: each `NSLocalizedDescription` down the `NSUnderlyingError` chain, then the innermost `NSLocalizedRecoverySuggestion`. The run prints `Installed on "<name>" (<udid>)`, never `Installed →` or `Installed:`, because the Viaduct app reads those two as a local app path to open.
+
+`--verify` runs `devicectl device info apps --device <udid> --bundle-id <id>` and fails the run unless the app is listed. What is left happens on the device: Settings → Apps → Safari → Extensions, turn the extension on, and set its website access to Allow when it has content scripts, since Safari on iOS also defaults to Ask.
+
+### .ipa export
+
+`--ipa <file.ipa>` builds for `generic/platform=iOS` (or for `--device`, to register it) and `packageIpa()` moves the app into a `Payload/` directory inside DerivedData and zips it with `ditto -c -k --norsrc --noextattr --noacl --keepParent`. Those flags keep Finder info, quarantine and ACLs out of the archive, so it unpacks into a bundle `codesign --verify --deep --strict` accepts. A signed `.ipa` carries the development profile and installs on the devices that profile lists, from Finder or Apple Configurator. `--unsigned` builds with `CODE_SIGNING_ALLOWED=NO`, so the app has no signature and no embedded profile; it is for tools that sign it themselves, and no device installs it as it is. `--ipa` is a separate flag rather than an `-o` ending in `.ipa` because `-o` is the directory holding the project, the staged extension and the report.
+
+### Cancelling a build or an install
+
+`xcodebuild`, on both platforms, and every `devicectl` call run through `runKillable()` (`src/util.ts`) instead of `spawnSync`. A synchronous spawn blocks Node's event loop, so the `SIGTERM` the Viaduct app sends on Cancel waited until the build or install had finished by itself. Each child now starts `detached`, as the leader of its own process group, and a `SIGINT`, `SIGTERM` or `SIGHUP` to node is passed to the whole group by `stopChildren()` (`SIGKILL` after 5 s if it is ignored). Once the children have exited, the conversion cleans up and exits `130`. The DerivedData dir of an interrupted build and devicectl's JSON scratch dir are registered with `removeOnExit()`, because the code that normally deletes them is still awaiting the killed command when the process exits. Covered by `test/cancel-stops-xcodebuild.test.js` and `test/cancel-stops-devicectl.test.js`; device parsing and selection by `test/ios-device-list.test.js` and `test/ios-device-select.test.js`, and the flag rules by `test/ios-flag-validation.test.js`, all with stubbed tools, so no device or Xcode is needed.
+
+---
+
 ## Temp-load
 
 `writeTempLoadInstructions(stagedDir)` (`tempload.ts`) backs `--temp-load`: it **stages only**: no Xcode project, no build, no signing, and drops a `SAFARI_LOAD_INSTRUCTIONS.md` next to (not inside) the staged dir, so the doc doesn't pollute the folder Safari loads or a `--zip` archive. This targets Safari 18's Develop → **"Add Temporary Extension…"**, which loads an unpacked extension folder directly.
@@ -202,7 +240,7 @@ It's the **fastest iteration loop**: no compile at all, with one catch: temporar
 
 ### See also
 - [[Conversion Pipeline]], produces the staged payload this subsystem packages
-- [[CLI Reference]], `--install`, `--team`, `--verify`, `--temp-load`, `--uninstall`, `--install-dir`, `--no-safari-restart`, `--ci`
+- [[CLI Reference]], `--install`, `--team`, `--verify`, `--device`, `--ipa`, `--unsigned`, `--temp-load`, `--uninstall`, `--install-dir`, `--no-safari-restart`, `--ci`
 - [[Runtime Shim]], the browser side of the native HTTP/CORS proxy
 - [[Testing and Debugging]], the reinstall cycle and stale-cache pitfalls
 - [[Limitations and FAQ]], signing expiry and unsigned-toggle resets
