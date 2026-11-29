@@ -10,6 +10,7 @@ None of this is a promise. A new version of the extension, or of Safari, can inv
 
 - [How to read a status](#how-to-read-a-status)
 - [Verified on recent builds](#verified-on-recent-builds-19x-to-1180)
+- [iPhone, November 2026](#iphone-november-2026-after-1183)
 - [Stress round, October 2026](#stress-round-october-2026-1170)
 - [Verified in the June corpus round](#verified-in-the-june-corpus-round-v140-era)
 - [Converted but not driven yet](#converted-but-not-driven-yet)
@@ -29,7 +30,7 @@ None of this is a promise. A new version of the extension, or of Safari, can inv
 
 "Version" is the version of the *Chrome* extension that was converted. Extensions ship fast, so a newer build may behave differently.
 
-The build numbers in the section headings are aqueduct's own. Every result on this page was recorded on a build from before v1.18.1, when aqueduct still shipped as `@magicelk235/viaduct`.
+The build numbers in the section headings are aqueduct's own. Results recorded before v1.18.1 are from when aqueduct still shipped as `@magicelk235/viaduct`.
 
 ---
 
@@ -62,6 +63,17 @@ The build numbers in the section headings are aqueduct's own. Every result on th
 | **Glide** | 1.0.7 | 3 | ✅ Working | Reported with an empty gray teardrop under the toolbar button. Glide has no popup; its `onClicked` re-injects `content.js`, which toggles the Playback Speed widget, so it runs on the click bridge (A5 Path 2). The toggle always worked; the bridge popup's `window.close()` came too early for Safari and the popover stayed (`b912e7e`). Now the widget shows and hides on each click and the popover closes by itself. |
 
 Between them these cover most of the pipeline: manifest transform, shim injection, message routing, action wiring, and the MV3 service-worker to background-page conversion.
+
+---
+
+## iPhone, November 2026 (after 1.18.3)
+
+Installed on an iPhone 15 Pro running iOS 27.3 with `--platforms ios --install`, from a build of main after 1.18.3, and used by hand in Safari on the phone. Both were enabled in Settings → Apps → Safari → Extensions with website access set to Allow.
+
+| Extension | Version | MV | Status | Exercised |
+|-----------|---------|----|--------|-----------|
+| **Dark Reader** | 4.9.125 | 3 | ✅ Working | The popup opens from Safari's page menu, pages turn dark, and switching it off in the popup turns them light again. Right after the install the popup didn't open and pages stayed light. A few minutes later it worked, with nothing reinstalled or changed in between, so the cause isn't known. |
+| **Google Translate** | 2.0.16 | 3 | ✅ Working | The popup opens from the page menu, and typing a word returns its translation. |
 
 ---
 
